@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "hashhound"
+name = "hashhound-ai"
 version = "1.0.0"
 description = "Hybrid neural and forensics identifier for hashes, KDFs, auth tickets, and secrets."
 readme = "README.md"

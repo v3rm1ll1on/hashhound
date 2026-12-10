@@ -23,14 +23,15 @@ Classic tools like `hashid` match raw regexes and frequently produce false posit
 ## Installation
 
 ```bash
-pip install .
+pip install hashhound-ai
 ```
 
-Or inside a dedicated virtual environment:
+Or from source:
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install .
+git clone https://github.com/v3rm1ll1on/hashhound.git
+cd hashhound
+pip install .
 ```
 
 ## Usage
