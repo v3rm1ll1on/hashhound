@@ -99,7 +99,8 @@ def test_cli_split_dir_and_john(tmp_path: Path):
     dump.write_text(
         'SPRING_DATASOURCE_PASSWORD_HASH="$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"\n'
         'AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n'
-        'root:$y$j9T$a1b2c3d4e5f6g7h8i9j0k1$9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8:19912:0:99999:7:::\n',
+        'root:$y$j9T$a1b2c3d4e5f6g7h8i9j0k1$9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8:19912:0:99999:7:::\n'
+        'www-data:$apr1$9a8b7c6d$1a2b3c4d5e6f7a8b9c0d1e\n',
         encoding="utf-8",
     )
     out_dir = tmp_path / "buckets"
@@ -109,10 +110,14 @@ def test_cli_split_dir_and_john(tmp_path: Path):
         text=True,
         check=True,
     )
-    assert "Wrote 3 bucket file(s)" in proc.stdout
+    assert "Wrote 4 bucket file(s)" in proc.stdout
     assert (out_dir / "secrets.txt").exists()
-    assert (out_dir / "run_hashcat.sh").exists()
-    assert "-m 3200" in (out_dir / "run_hashcat.sh").read_text(encoding="utf-8")
+    user_bucket = out_dir / "m1600_md5crypt_apr1_1_users.txt"
+    assert user_bucket.exists()
+    assert user_bucket.read_text(encoding="utf-8").strip() == "www-data:$apr1$9a8b7c6d$1a2b3c4d5e6f7a8b9c0d1e"
+    run_sh = (out_dir / "run_hashcat.sh").read_text(encoding="utf-8")
+    assert "hashcat -m 3200 m3200_bcrypt_2a_2b_2y.txt" in run_sh
+    assert "hashcat -m 1600 --username m1600_md5crypt_apr1_1_users.txt" in run_sh
 
     proc_john = subprocess.run(
         [sys.executable, "-m", "hashhound.cli", "$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW", "--john"],
@@ -124,6 +129,6 @@ def test_cli_split_dir_and_john(tmp_path: Path):
 
 
 def test_version_and_batch():
-    assert __version__ == "1.2.0"
+    assert __version__ == "1.2.1"
     res = identify_batch(["d41d8cd98f00b204e9800998ecf8427e", "AKIAIOSFODNN7EXAMPLE"])
     assert len(res) == 2

@@ -123,12 +123,26 @@ def _iter_input_chunks(args: argparse.Namespace, chunk_size: int = 256):
             yield buf
 
 
-def _bucket_filename(res: dict) -> str:
+_NOTE_USER_RE = re.compile(r"^(?:Shadow/htpasswd entry|User:Hash leak format) \('([^']+):<hash>'\)")
+
+
+def _extract_username(res: dict) -> str:
+    if res["class_id"] in (24, 32, 33):
+        return ""
+    for note in res["notes"]:
+        m = _NOTE_USER_RE.match(note)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _bucket_filename(res: dict, has_username: bool = False) -> str:
     hc = res["hashcat_mode"]
     if hc != "N/A":
         mode_num = hc.replace("-m", "").strip()
         slug = re.sub(r"[^a-z0-9]+", "_", res["type"].lower()).strip("_")[:24]
-        return f"m{mode_num}_{slug}.txt"
+        suffix = "_users" if has_username else ""
+        return f"m{mode_num}_{slug}{suffix}.txt"
     if res["class_id"] == 28:
         return "secrets.txt"
     slug = re.sub(r"[^a-z0-9]+", "_", res["type"].lower()).strip("_")[:28] or "other"
@@ -148,9 +162,11 @@ class _SplitBucketWriter:
     def add(self, res: dict) -> None:
         if res["class_id"] == 30 or res["low_confidence"]:
             return
-        fname = _bucket_filename(res)
+        uname = _extract_username(res)
+        has_user = bool(uname) and res["hashcat_mode"] != "N/A"
+        fname = _bucket_filename(res, has_username=has_user)
         seen_set = self._seen.setdefault(fname, set())
-        val = res["normalized"]
+        val = f"{uname}:{res['normalized']}" if has_user else res["normalized"]
         if val in seen_set:
             return
         seen_set.add(val)
@@ -159,7 +175,7 @@ class _SplitBucketWriter:
         self._handles[fname].write(val + "\n")
         if res["hashcat_mode"] != "N/A" and fname not in self._cmds:
             self._cmds[fname] = build_hashcat_cmd(
-                res["hashcat_mode"], res["class_id"], val, res["notes"], target_file=fname
+                res["hashcat_mode"], res["class_id"], res["normalized"], res["notes"], target_file=fname
             )
 
     def close(self) -> int:
