@@ -18,13 +18,15 @@ import json
 import time
 
 from burp import IBurpExtender, IExtensionStateListener, IHttpListener, ITab
-from java.awt import BorderLayout, Dimension, FlowLayout, Font, Toolkit
+from java.awt import BorderLayout, Color, Dimension, FlowLayout, Font, Toolkit
 from java.awt.datatransfer import StringSelection
 from java.awt.event import MouseAdapter
 from java.io import BufferedReader, InputStreamReader
 from java.net import URL
 from java.util.concurrent import Executors
 from javax.swing import (
+    BorderFactory,
+    BoxLayout,
     JButton,
     JCheckBox,
     JFileChooser,
@@ -39,6 +41,7 @@ from javax.swing import (
     JTextField,
     ListSelectionModel,
     RowFilter,
+    SwingConstants,
     SwingUtilities,
 )
 from javax.swing.table import DefaultTableModel, TableRowSorter
@@ -176,9 +179,26 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
         clear_btn = JButton("Clear", actionPerformed=self._on_clear)
         top.add(clear_btn)
 
-        self._status_lbl = JLabel("Ready (0 findings)")
+        self._status_lbl = JLabel("Checking server...")
         top.add(self._status_lbl)
-        self._root.add(top, BorderLayout.NORTH)
+
+        # Auto-hiding offline warning banner directly below toolbar
+        self._offline_banner = JLabel(
+            "  [!] HashHound server offline -- start it in your terminal with:  hashhound --serve",
+            SwingConstants.LEFT,
+        )
+        self._offline_banner.setOpaque(True)
+        self._offline_banner.setBackground(Color(153, 27, 27))
+        self._offline_banner.setForeground(Color(254, 242, 242))
+        self._offline_banner.setFont(Font("SansSerif", Font.BOLD, 12))
+        self._offline_banner.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 10))
+        self._offline_banner.setVisible(False)
+
+        north = JPanel()
+        north.setLayout(BoxLayout(north, BoxLayout.Y_AXIS))
+        north.add(top)
+        north.add(self._offline_banner)
+        self._root.add(north, BorderLayout.NORTH)
 
         # Findings table
         cols = ["#", "Time", "URL", "Type", "Conf", "Hashcat", "John", "Finding"]
@@ -333,18 +353,24 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
         self._detail.setText("")
         self._status_lbl.setText("Cleared (0 findings)")
 
+    def _set_server_state(self, offline, status_msg):
+        self._offline = offline
+        def _apply():
+            self._offline_banner.setVisible(offline)
+            self._status_lbl.setText(status_msg)
+            self._root.revalidate()
+            self._root.repaint()
+        SwingUtilities.invokeLater(_apply)
+
     def _on_test_conn(self, _event):
         base = self._url_field.getText().strip().rstrip("/")
         def _check():
             try:
                 resp = self._http_get(base + "/health")
                 data = json.loads(resp)
-                self._offline = False
-                msg = "Connected: hashhound v%s" % data.get("version", "?")
+                self._set_server_state(False, "Connected: hashhound v%s" % data.get("version", "?"))
             except Exception:
-                self._offline = True
-                msg = "Server offline -- run: hashhound --serve"
-            SwingUtilities.invokeLater(lambda: self._status_lbl.setText(msg))
+                self._set_server_state(True, "Server offline")
         self._executor.submit(_check)
 
     def _configure_popup_for_selection(self):
@@ -444,11 +470,9 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
                 raw_out = self._http_post(base_url + "/scan", payload)
                 data = json.loads(raw_out)
                 if self._offline:
-                    self._offline = False
-                    SwingUtilities.invokeLater(
-                        lambda: self._status_lbl.setText(
-                            "Live (%d visible / %d total)" % (self._table.getRowCount(), len(self._records))
-                        )
+                    self._set_server_state(
+                        False,
+                        "Live (%d visible / %d total)" % (self._table.getRowCount(), len(self._records)),
                     )
                 findings = data.get("findings", [])
                 if not findings:
@@ -465,10 +489,7 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
                     f["_service"] = http_service
                     self._append_finding(f)
             except Exception as exc:
-                self._offline = True
-                SwingUtilities.invokeLater(
-                    lambda: self._status_lbl.setText("Server offline -- run: hashhound --serve")
-                )
+                self._set_server_state(True, "Server offline")
                 now = time.time()
                 if now - self._last_err_log >= 15.0:
                     self._last_err_log = now
