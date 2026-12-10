@@ -80,7 +80,7 @@ _TAGGED_HEX_RE = re.compile(r"^(md5|sha1|sha-1|sha224|sha256|sha-256|sha384|sha5
 _USER_HASH_RE = re.compile(r"^([A-Za-z0-9._@-]{1,32}):([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{56}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128})$")
 _B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 _TOKEN_EXTRACT_RE = re.compile(r'[^\s"\',;<>()\[\]]{8,}')
-_KEY_VAL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}=(.{8,})$")
+_KEY_VAL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}=(.{8,})$")
 _HC_MODE_RE = re.compile(r"-m\s+\d+")
 _DIGEST_BYTE_LENS = {16, 20, 28, 32, 48, 64}
 _RAW_HEX_LENGTHS = {0: 8, 1: 16, 2: 32, 3: 40, 4: 56, 5: 64, 6: 96, 7: 128}
