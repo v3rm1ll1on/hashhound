@@ -260,7 +260,7 @@ def main() -> None:
         parser.error(str(exc))
 
     ignore_rules = IgnoreRules.from_cli(args.ignore)
-    session = load_onnx_session()
+    session = None
     color = _use_color(args)
     seen: set[str] = set()
     seen_cmds: set[str] = set()
@@ -296,25 +296,49 @@ def main() -> None:
 
             if args.json:
                 all_json_results.extend(filtered)
-            elif args.jsonl:
-                for r in filtered:
-                    print(json.dumps(r, ensure_ascii=False), flush=True)
-            elif args.hashcat:
-                for r in filtered:
-                    print(f"{r['hashcat_mode']}\t{r['type']}\t{r['confidence']*100:.1f}%\t{r['normalized']}", flush=True)
-            elif args.john:
-                for r in filtered:
-                    fmt = f"--format={r['john_format']}" if r["john_format"] != "N/A" else "N/A"
-                    print(f"{fmt}\t{r['type']}\t{r['confidence']*100:.1f}%\t{r['normalized']}", flush=True)
-            elif args.cmd:
+            elif args.jsonl and filtered:
+                sys.stdout.write("\n".join(json.dumps(r, ensure_ascii=False) for r in filtered) + "\n")
+                sys.stdout.flush()
+            elif args.hashcat and filtered:
+                sys.stdout.write(
+                    "\n".join(
+                        f"{r['hashcat_mode']}\t{r['type']}\t{r['confidence']*100:.1f}%\t{r['normalized']}"
+                        for r in filtered
+                    )
+                    + "\n"
+                )
+                sys.stdout.flush()
+            elif args.john and filtered:
+                sys.stdout.write(
+                    "\n".join(
+                        f"{('--format=' + r['john_format']) if r['john_format'] != 'N/A' else 'N/A'}\t{r['type']}\t{r['confidence']*100:.1f}%\t{r['normalized']}"
+                        for r in filtered
+                    )
+                    + "\n"
+                )
+                sys.stdout.flush()
+            elif args.cmd and filtered:
+                new_cmds = []
                 for r in filtered:
                     cmd = r["hashcat_cmd"]
                     if cmd and cmd not in seen_cmds:
                         seen_cmds.add(cmd)
-                        print(cmd, flush=True)
+                        new_cmds.append(cmd)
+                if new_cmds:
+                    sys.stdout.write("\n".join(new_cmds) + "\n")
+                    sys.stdout.flush()
             elif not args.split_dir:
                 for r in filtered:
                     print_pretty(r, color=color)
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        sys.exit(130)
+    except BrokenPipeError:
+        try:
+            sys.stdout.close()
+        except Exception:
+            pass
+        sys.exit(0)
     finally:
         n_buckets = splitter.close() if splitter is not None else 0
 

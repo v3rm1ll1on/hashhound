@@ -109,6 +109,22 @@ _SAP_BCODE_RE = re.compile(r"^[A-Z0-9_ ]{1,24}\$[0-9A-F]{16}$")
 _SAP_PASSCODE_RE = re.compile(r"^[A-Z0-9_ ]{1,24}\$[0-9A-F]{40}$")
 _HC_FIRST_MODE_RE = re.compile(r"-m\s+\d+")
 
+# Strict self-describing MCF / KDF / Kerberos fast-path regexes (full structural validation)
+_STRICT_MCF_RULES: tuple[tuple[re.Pattern[str], int, str, str, str, str, str], ...] = (
+    (re.compile(r"^\$2[abyx]\$\d{2}\$[./0-9A-Za-z]{53}$"), 16, "bcrypt ($2a/$2b/$2y$)", "-m 3200", "-m 3200", "bcrypt", "Blowfish-based password KDF"),
+    (re.compile(r"^\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/=-]{8,}\$[A-Za-z0-9+/=-]{16,}$"), 17, "Argon2id/i/d", "N/A", "N/A (slow KDF)", "argon2", "Modern memory-hard Argon2 password hash"),
+    (re.compile(r"^\$6\$(?:rounds=\d+\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$"), 14, "sha512crypt ($6$)", "-m 1800", "-m 1800", "sha512crypt", "Linux /etc/shadow SHA-512 crypt ($6$)"),
+    (re.compile(r"^\$5\$(?:rounds=\d+\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{43}$"), 13, "sha256crypt ($5$)", "-m 7400", "-m 7400", "sha256crypt", "Linux /etc/shadow SHA-256 crypt ($5$)"),
+    (re.compile(r"^\$y\$[./0-9A-Za-z]{2,8}\$[./0-9A-Za-z]{16,}\$[./0-9A-Za-z]{32,}$"), 15, "yescrypt ($y$)", "N/A", "John: yescrypt", "crypt", "Modern Linux /etc/shadow yescrypt ($y$)"),
+    (re.compile(r"^\$apr1\$[./0-9A-Za-z]{1,8}\$[./0-9A-Za-z]{22}$"), 12, "md5crypt / apr1 ($1$)", "-m 1600", "-m 500 / -m 1600", "md5crypt", "Apache APR1 MD5 ($apr1$)"),
+    (re.compile(r"^\$1\$[./0-9A-Za-z]{1,8}\$[./0-9A-Za-z]{22}$"), 12, "md5crypt / apr1 ($1$)", "-m 500", "-m 500 / -m 1600", "md5crypt", "Legacy Unix MD5 crypt ($1$)"),
+    (re.compile(r"^\$[PH]\$[./0-9A-Za-z]{31}$"), 11, "phpass ($P$/$H$)", "-m 400", "-m 400", "phpass", "WordPress / phpBB3 / Portable MD5 ($P$/$H$)"),
+    (re.compile(r"^\$S\$[./0-9A-Za-z]{52}$"), 11, "phpass ($P$/$H$)", "-m 7900", "-m 400 / -m 7900", "drupal7", "Drupal 7 Iterated SHA-512 ($S$)"),
+    (re.compile(r"^\$krb5tgs\$\d+\$.{35,}$"), 24, "Kerberos 5 TGS-REP", "-m 13100", "-m 13100", "krb5tgs", "Kerberoasting TGS-REP ticket ($krb5tgs$)"),
+    (re.compile(r"^\$krb5asrep\$\d+\$.{35,}$"), 32, "Kerberos 5 AS-REP", "-m 18200", "-m 18200", "krb5asrep", "AS-REP Roasting ticket ($krb5asrep$)"),
+    (re.compile(r"^\$DCC2\$\d+#[^#]+#[0-9a-fA-F]{32}$"), 33, "DCC2 / MS-Cache v2", "-m 2100", "-m 2100", "mscash2", "Windows Domain Cached Credentials ($DCC2$)"),
+)
+
 
 def match_stage1_signature(work_txt: str) -> dict | None:
     """
@@ -120,7 +136,18 @@ def match_stage1_signature(work_txt: str) -> dict | None:
     if n < 16:
         return None
 
-    # Fast gate: only inspect strings starting with $, SCRYPT:, md5:, or matching specific regexes
+    # Fast gate: check strict self-describing MCF/KDF/Kerberos formats first, then catalog
+    if s[0] == "$":
+        for rx, cid, name, primary, hc_all, john_fmt, desc in _STRICT_MCF_RULES:
+            if rx.match(s):
+                return {
+                    "class_id": cid,
+                    "type": name,
+                    "hashcat_mode": primary,
+                    "hashcat_all": hc_all,
+                    "john_format": john_fmt,
+                    "description": desc,
+                }
     if s[0] == "$" or s.startswith("SCRYPT:"):
         for prefixes, min_len, cid, name, hc_all, john_fmt, desc in _PREFIX_CATALOG:
             if any(s.startswith(p) for p in prefixes):
