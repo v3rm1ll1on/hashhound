@@ -22,6 +22,7 @@ from java.awt import BorderLayout, Color, Dimension, FlowLayout, Font, Toolkit
 from java.awt.datatransfer import StringSelection
 from java.awt.event import MouseAdapter
 from java.io import BufferedReader, InputStreamReader
+from java.lang import Throwable
 from java.net import URL
 from java.util.concurrent import Executors
 from javax.swing import (
@@ -144,6 +145,9 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
 
         self._build_ui()
         callbacks.customizeUiComponent(self._root)
+        # Apply banner colors AFTER customizeUiComponent so Burp's dark theme doesn't reset them
+        self._banner_panel.setBackground(Color(153, 27, 27))
+        self._offline_banner.setForeground(Color(254, 242, 242))
         callbacks.addSuiteTab(self)
         callbacks.registerHttpListener(self)
         callbacks.registerExtensionStateListener(self)
@@ -182,22 +186,21 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
         self._status_lbl = JLabel("Checking server...")
         top.add(self._status_lbl)
 
-        # Auto-hiding offline warning banner directly below toolbar
+        # Auto-hiding full-width offline warning banner directly below toolbar
         self._offline_banner = JLabel(
             "  [!] HashHound server offline -- start it in your terminal with:  hashhound --serve",
             SwingConstants.LEFT,
         )
-        self._offline_banner.setOpaque(True)
-        self._offline_banner.setBackground(Color(153, 27, 27))
-        self._offline_banner.setForeground(Color(254, 242, 242))
         self._offline_banner.setFont(Font("SansSerif", Font.BOLD, 12))
         self._offline_banner.setBorder(BorderFactory.createEmptyBorder(6, 10, 6, 10))
-        self._offline_banner.setVisible(False)
+        self._banner_panel = JPanel(BorderLayout())
+        self._banner_panel.setOpaque(True)
+        self._banner_panel.add(self._offline_banner, BorderLayout.CENTER)
+        self._banner_panel.setVisible(False)
 
-        north = JPanel()
-        north.setLayout(BoxLayout(north, BoxLayout.Y_AXIS))
-        north.add(top)
-        north.add(self._offline_banner)
+        north = JPanel(BorderLayout())
+        north.add(top, BorderLayout.NORTH)
+        north.add(self._banner_panel, BorderLayout.SOUTH)
         self._root.add(north, BorderLayout.NORTH)
 
         # Findings table
@@ -356,7 +359,7 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
     def _set_server_state(self, offline, status_msg):
         self._offline = offline
         def _apply():
-            self._offline_banner.setVisible(offline)
+            self._banner_panel.setVisible(offline)
             self._status_lbl.setText(status_msg)
             self._root.revalidate()
             self._root.repaint()
@@ -369,7 +372,7 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
                 resp = self._http_get(base + "/health")
                 data = json.loads(resp)
                 self._set_server_state(False, "Connected: hashhound v%s" % data.get("version", "?"))
-            except Exception:
+            except (Exception, Throwable):
                 self._set_server_state(True, "Server offline")
         self._executor.submit(_check)
 
@@ -488,7 +491,7 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
                     f["_req_bytes"] = stored_req
                     f["_service"] = http_service
                     self._append_finding(f)
-            except Exception as exc:
+            except (Exception, Throwable) as exc:
                 self._set_server_state(True, "Server offline")
                 now = time.time()
                 if now - self._last_err_log >= 15.0:
