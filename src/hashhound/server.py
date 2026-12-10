@@ -2,6 +2,7 @@
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import sys
 
 from hashhound.engine import analyze_batch, load_onnx_session
@@ -84,7 +85,10 @@ def run_server(host: str = "127.0.0.1", port: int = 8765) -> None:
             self._send_json(200, {"checked": len(results), "matched": len(findings), "findings": findings})
 
     httpd = ThreadingHTTPServer((host, port), ScanHandler)
+    burp_ext = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hashhound_burp.py")
     print(f"hashhound v{ver} scan server listening on http://{host}:{port} (POST /scan, GET /health)", flush=True)
+    if os.path.isfile(burp_ext):
+        print(f"Burp extension: {burp_ext}", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
