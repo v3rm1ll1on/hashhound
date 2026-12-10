@@ -172,7 +172,7 @@ def test_cli_split_dir_and_john(tmp_path: Path):
 
 
 def test_version_and_batch():
-    assert __version__ == "1.3.1"
+    assert __version__ == "1.3.2"
     res = identify_batch(["d41d8cd98f00b204e9800998ecf8427e", "AKIAIOSFODNN7EXAMPLE"])
     assert len(res) == 2
 
