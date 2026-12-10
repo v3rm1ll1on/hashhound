@@ -1,7 +1,12 @@
 # hashhound
 
-Hybrid neural + rule-based identifier for hashes, KDFs, authentication tickets, and secrets.
-Runs standalone on CPU via ONNX Runtime (`1.8 MB` model, no PyTorch required).
+[![PyPI version](https://img.shields.io/pypi/v/hashhound-ai.svg)](https://pypi.org/project/hashhound-ai/)
+[![CI](https://github.com/v3rm1ll1on/hashhound/actions/workflows/ci.yml/badge.svg)](https://github.com/v3rm1ll1on/hashhound/actions/workflows/ci.yml)
+[![Python 3.10+](https://img.shields.io/pypi/pyversions/hashhound-ai.svg)](https://pypi.org/project/hashhound-ai/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+Hybrid neural + forensics identifier for hashes, KDFs, authentication tickets, and secrets.
+Runs standalone on CPU via ONNX Runtime (`1.9 MB` model, no PyTorch required).
 
 ## Why not regex-only?
 
@@ -47,6 +52,12 @@ cat dump.txt | hashhound --hashcat --only-hashes
 # Generate deduplicated ready-to-run Hashcat commands (auto-adds --username / --hex-salt)
 hashhound -f app.log --extract --only-hashes --cmd
 
+# Auto-split mixed dump into per-mode Hashcat bucket files + run_hashcat.sh
+hashhound -f app.log --extract --only-hashes --split-dir ./buckets --summary
+
+# Output John the Ripper --format flags
+cat dump.txt | hashhound --john --only-hashes
+
 # JSONL stream for jq / SIEM pipelines (chunked streaming, constant memory)
 cat dump.txt | hashhound --jsonl
 ```
@@ -86,7 +97,9 @@ results = identify_batch(["d41d8cd98f00b204e9800998ecf8427e", "ghp_9a8b7c6d5e4f3
 | `-f, --file <path>` | Read inputs from file (repeatable; reads `stdin` automatically when piped) |
 | `-e, --extract` | Tokenize unstructured logs/configs/JSON and extract candidate hashes/secrets |
 | `--hashcat` | Clean TSV output: `<mode>\t<type>\t<confidence>\t<normalized>` |
+| `--john` | Clean TSV output with John the Ripper `--format=...` flags |
 | `--cmd` | Output deduplicated ready-to-run `hashcat` commands (`--username`, `--hex-salt`) |
+| `--split-dir <dir>` | Write deduplicated per-mode hash bucket files + `run_hashcat.sh` into `<dir>` |
 | `--json` / `--jsonl` | Output full metadata as JSON array or streamed line-delimited JSON |
 | `--only-hashes` | Exclude plaintext and low-confidence (`< 0.65`) results |
 | `--min-conf <float>` | Minimum confidence threshold (`0.0` to `1.0`) |

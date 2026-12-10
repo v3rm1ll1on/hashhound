@@ -1,9 +1,9 @@
 """hashhound: Hybrid neural + forensics hash, KDF, and secret identifier."""
 
 from functools import lru_cache
-from hashhound.cli import analyze_batch, load_onnx_session
+from hashhound.engine import analyze_batch, load_onnx_session
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __all__ = ["__version__", "identify", "identify_batch"]
 
 
