@@ -1,0 +1,6 @@
+- id: hashhound
+  name: HashHound Secret & Hash Scanner
+  description: Block accidentally committed hashes, KDFs, JWTs, and API secrets using hashhound.
+  entry: hashhound --extract --only-hashes --fail-on-find
+  language: python
+  types: [text]

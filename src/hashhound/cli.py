@@ -11,6 +11,7 @@ import sys
 from hashhound.classes import HASH_CLASSES
 from hashhound.engine import _softmax, analyze_batch, load_onnx_session
 from hashhound.features import encode_string
+from hashhound.filters import IgnoreRules, VALID_CATEGORIES, matches_only_categories, parse_only_categories
 from hashhound.forensics import (
     apply_hybrid_constraints,
     build_hashcat_cmd,
@@ -90,13 +91,15 @@ def _detect_file_encoding(path: str) -> str:
     return "utf-8"
 
 
-def _stream_file(path: str, chunk_size: int):
+def _stream_file(path: str, chunk_size: int, ignore_rules: IgnoreRules | None = None):
+    if ignore_rules is not None and ignore_rules.is_ignored_path(path):
+        return
     enc = _detect_file_encoding(path)
     with open(path, "r", encoding=enc, errors="ignore") as fh:
         buf: list[str] = []
         for line in fh:
             s = line.rstrip("\r\n")
-            if s.strip():
+            if s.strip() and not (ignore_rules is not None and ignore_rules.is_ignored_line(s)):
                 buf.append(s)
                 if len(buf) >= chunk_size:
                     yield buf
@@ -105,9 +108,9 @@ def _stream_file(path: str, chunk_size: int):
             yield buf
 
 
-def _iter_input_chunks(args: argparse.Namespace, chunk_size: int = 256):
+def _iter_input_chunks(args: argparse.Namespace, chunk_size: int = 256, ignore_rules: IgnoreRules | None = None):
     for fpath in args.file:
-        yield from _stream_file(fpath, chunk_size)
+        yield from _stream_file(fpath, chunk_size, ignore_rules=ignore_rules)
 
     if args.targets:
         raw_buf: list[str] = []
@@ -116,19 +119,20 @@ def _iter_input_chunks(args: argparse.Namespace, chunk_size: int = 256):
                 if raw_buf:
                     yield raw_buf
                     raw_buf = []
-                yield from _stream_file(t, chunk_size)
+                yield from _stream_file(t, chunk_size, ignore_rules=ignore_rules)
             else:
-                raw_buf.append(t)
-                if len(raw_buf) >= chunk_size:
-                    yield raw_buf
-                    raw_buf = []
+                if not (ignore_rules is not None and ignore_rules.is_ignored_line(t)):
+                    raw_buf.append(t)
+                    if len(raw_buf) >= chunk_size:
+                        yield raw_buf
+                        raw_buf = []
         if raw_buf:
             yield raw_buf
     elif not args.file and not sys.stdin.isatty():
         buf: list[str] = []
         for line in sys.stdin:
             s = line.rstrip("\r\n")
-            if s.strip():
+            if s.strip() and not (ignore_rules is not None and ignore_rules.is_ignored_line(s)):
                 buf.append(s)
                 if len(buf) >= chunk_size:
                     yield buf
@@ -206,23 +210,35 @@ class _SplitBucketWriter:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="hashhound: Neural + Forensics Hash, KDF & Secret Identifier")
-    parser.add_argument("targets", nargs="*", help="Hash/token strings or file paths to identify (or pipe via stdin)")
-    parser.add_argument("--file", "-f", action="append", default=[], help="Path to file (repeatable; reads stdin when piped)")
-    parser.add_argument("--extract", "-e", action="store_true", help="Extract candidate tokens from unstructured logs/configs")
-    parser.add_argument("--json", action="store_true", help="Output results as a JSON array")
-    parser.add_argument("--jsonl", action="store_true", help="Output one compact JSON object per line")
-    parser.add_argument("--hashcat", action="store_true", help="Output clean TSV '<hashcat_mode>\\t<type>\\t<conf>\\t<normalized>'")
-    parser.add_argument("--john", action="store_true", help="Output clean TSV '<john_format>\\t<type>\\t<conf>\\t<normalized>'")
-    parser.add_argument("--cmd", action="store_true", help="Output deduplicated ready-to-run Hashcat commands")
-    parser.add_argument("--split-dir", metavar="DIR", help="Write deduplicated per-mode hash buckets & run_hashcat.sh into DIR")
-    parser.add_argument("--only-hashes", action="store_true", help="Filter out Plaintext/Non-Hash and low-confidence noise")
-    parser.add_argument("--min-conf", type=float, default=0.0, help="Minimum confidence threshold (0.0..1.0)")
-    parser.add_argument("--summary", "--stats", dest="summary", action="store_true", help="Print batch summary statistics at the end")
-    parser.add_argument("--serve", action="store_true", help="Run local HTTP scan server for Burp Suite / ZAP integrations")
-    parser.add_argument("--host", default="127.0.0.1", help="Bind host for --serve (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8765, help="Bind port for --serve (default: 8765)")
-    parser.add_argument("--burp-path", action="store_true", help="Print path to the bundled Burp Suite extension (hashhound_burp.py)")
     parser.add_argument("-V", "--version", action="version", version=f"hashhound {_get_version()}")
+
+    g_in = parser.add_argument_group("Input")
+    g_in.add_argument("targets", nargs="*", help="Hash/token strings or file paths (or pipe via stdin)")
+    g_in.add_argument("--file", "-f", action="append", default=[], help="Read inputs from file (repeatable)")
+    g_in.add_argument("--extract", "-e", action="store_true", help="Extract candidates from unstructured logs/configs/URLs")
+
+    g_flt = parser.add_argument_group("Filtering & CI")
+    g_flt.add_argument("--only-hashes", action="store_true", help="Exclude Plaintext/Non-Hash and low-confidence noise")
+    g_flt.add_argument("--only", metavar="CATS", help=f"Whitelist categories (comma-separated: {', '.join(VALID_CATEGORIES)})")
+    g_flt.add_argument("--min-conf", type=float, default=0.0, help="Minimum confidence threshold (0.0..1.0)")
+    g_flt.add_argument("--ignore", action="append", default=[], metavar="FILE", help="Allowlist file (exact values, re:regex, path:glob; auto-loads .hashhoundignore)")
+    g_flt.add_argument("--fail-on-find", action="store_true", help="Exit with code 1 if any finding matches (for CI / pre-commit)")
+
+    g_out = parser.add_argument_group("Output")
+    g_out.add_argument("--hashcat", action="store_true", help="Clean TSV '<hashcat_mode>\\t<type>\\t<conf>\\t<normalized>'")
+    g_out.add_argument("--john", action="store_true", help="Clean TSV '<john_format>\\t<type>\\t<conf>\\t<normalized>'")
+    g_out.add_argument("--cmd", action="store_true", help="Output deduplicated ready-to-run Hashcat commands")
+    g_out.add_argument("--split-dir", metavar="DIR", help="Write per-mode hash buckets & run_hashcat.sh into DIR")
+    g_out.add_argument("--json", action="store_true", help="Output results as a JSON array")
+    g_out.add_argument("--jsonl", action="store_true", help="Output one compact JSON object per line")
+    g_out.add_argument("--summary", "--stats", dest="summary", action="store_true", help="Print batch summary statistics")
+
+    g_srv = parser.add_argument_group("Burp Suite / Server")
+    g_srv.add_argument("--serve", action="store_true", help="Run local HTTP scan server (127.0.0.1:8765)")
+    g_srv.add_argument("--host", default="127.0.0.1", help="Bind host for --serve (default: 127.0.0.1)")
+    g_srv.add_argument("--port", type=int, default=8765, help="Bind port for --serve (default: 8765)")
+    g_srv.add_argument("--burp-path", action="store_true", help="Print path to the bundled Burp Suite extension")
+
     args = parser.parse_args()
 
     if args.burp_path:
@@ -238,6 +254,12 @@ def main() -> None:
         parser.print_help()
         sys.exit(0)
 
+    try:
+        only_cats = parse_only_categories(args.only)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    ignore_rules = IgnoreRules.from_cli(args.ignore)
     session = load_onnx_session()
     color = _use_color(args)
     seen: set[str] = set()
@@ -251,7 +273,7 @@ def main() -> None:
     type_counts: Counter[str] = Counter()
 
     try:
-        for chunk in _iter_input_chunks(args, chunk_size=256):
+        for chunk in _iter_input_chunks(args, chunk_size=256, ignore_rules=ignore_rules):
             items = extract_candidates(chunk, seen=seen) if args.extract else chunk
             if not items:
                 continue
@@ -259,7 +281,10 @@ def main() -> None:
             total_checked += len(results)
             filtered = [
                 r for r in results
-                if r["confidence"] >= args.min_conf and not (args.only_hashes and (r["class_id"] == 30 or r["low_confidence"]))
+                if r["confidence"] >= args.min_conf
+                and not (args.only_hashes and (r["class_id"] == 30 or r["low_confidence"]))
+                and matches_only_categories(r, only_cats)
+                and not ignore_rules.is_ignored_result(r)
             ]
             total_shown += len(filtered)
             for r in filtered:
@@ -306,6 +331,9 @@ def main() -> None:
         print("\n=== Summary ===", file=out_stream)
         print(f"Checked: {total_checked:,} | Shown: {total_shown:,} | Low Confidence: {low_conf_count:,}", file=out_stream)
         print(f"Top types: {top_str}", file=out_stream)
+
+    if args.fail_on_find and total_shown > 0:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

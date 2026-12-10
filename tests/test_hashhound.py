@@ -171,8 +171,96 @@ def test_cli_split_dir_and_john(tmp_path: Path):
     assert proc_john.stdout.startswith("--format=bcrypt\t")
 
 
+def test_only_category_whitelist(tmp_path: Path):
+    dump = tmp_path / "mixed.txt"
+    dump.write_text(
+        "$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW\n"
+        "AKIAIOSFODNN7EXAMPLE\n"
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U\n",
+        encoding="utf-8",
+    )
+    # --only secrets
+    p_sec = subprocess.run(
+        [sys.executable, "-m", "hashhound.cli", "-f", str(dump), "--hashcat", "--only-hashes", "--only", "secrets"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "AKIAIOSFODNN7EXAMPLE" in p_sec.stdout
+    assert "$2b$12$" not in p_sec.stdout
+    assert "eyJhbGci" not in p_sec.stdout
+
+    # --only hashes
+    p_hash = subprocess.run(
+        [sys.executable, "-m", "hashhound.cli", "-f", str(dump), "--hashcat", "--only-hashes", "--only", "hashes"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "$2b$12$" in p_hash.stdout
+    assert "AKIAIOSFODNN7EXAMPLE" not in p_hash.stdout
+
+    # --only secrets,jwt
+    p_both = subprocess.run(
+        [sys.executable, "-m", "hashhound.cli", "-f", str(dump), "--hashcat", "--only-hashes", "--only", "secrets,jwt"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "AKIAIOSFODNN7EXAMPLE" in p_both.stdout
+    assert "eyJhbGci" in p_both.stdout
+    assert "$2b$12$" not in p_both.stdout
+
+    # invalid --only category fails with exit code 2
+    p_bad = subprocess.run(
+        [sys.executable, "-m", "hashhound.cli", "-f", str(dump), "--only", "nonexistent"],
+        capture_output=True, text=True,
+    )
+    assert p_bad.returncode == 2
+
+
+def test_ignore_rules_inline_and_fail_on_find(tmp_path: Path):
+    src_file = tmp_path / "app.py"
+    src_file.write_text(
+        'AWS_KEY = "AKIAIOSFODNN7EXAMPLE"\n'
+        'DUMMY_TOK = "acmecorp_live_9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b"\n'
+        'INLINE_OK = "$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"  # hashhound:ignore\n',
+        encoding="utf-8",
+    )
+    ignored_file = tmp_path / "ignored_fixture.txt"
+    ignored_file.write_text(
+        "$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW\n",
+        encoding="utf-8",
+    )
+    ig_file = tmp_path / ".hashhoundignore"
+    ig_file.write_text(
+        "# allowlist\n"
+        "AKIAIOSFODNN7EXAMPLE\n"
+        "re:^acmecorp_live_\n"
+        "path:ignored_fixture.txt\n",
+        encoding="utf-8",
+    )
+
+    # Without .hashhoundignore (run from another cwd) -> finds 2 secrets and exits 1 with --fail-on-find
+    other_dir = tmp_path / "empty_cwd"
+    other_dir.mkdir()
+    p_fail = subprocess.run(
+        [sys.executable, "-m", "hashhound.cli", "-f", str(src_file), "--extract", "--only-hashes", "--fail-on-find"],
+        cwd=str(other_dir), capture_output=True, text=True,
+    )
+    assert p_fail.returncode == 1
+    assert "AKIAIOSFODNN7EXAMPLE" in p_fail.stdout
+    assert "$2b$12$" not in p_fail.stdout  # inline hashhound:ignore worked!
+
+    # With auto-loaded .hashhoundignore (cwd=tmp_path) -> all findings ignored -> exit 0!
+    p_ok = subprocess.run(
+        [
+            sys.executable, "-m", "hashhound.cli",
+            str(src_file), str(ignored_file),
+            "--extract", "--only-hashes", "--fail-on-find",
+        ],
+        cwd=str(tmp_path), capture_output=True, text=True,
+    )
+    assert p_ok.returncode == 0
+    assert p_ok.stdout.strip() == ""
+
+
 def test_version_and_batch():
-    assert __version__ == "1.3.2"
+    assert __version__ == "1.4.0"
     res = identify_batch(["d41d8cd98f00b204e9800998ecf8427e", "AKIAIOSFODNN7EXAMPLE"])
     assert len(res) == 2
 

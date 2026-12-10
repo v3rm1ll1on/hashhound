@@ -30,6 +30,7 @@ from javax.swing import (
     BoxLayout,
     JButton,
     JCheckBox,
+    JComboBox,
     JFileChooser,
     JLabel,
     JMenuItem,
@@ -97,11 +98,23 @@ class _NoisyRowFilter(RowFilter):
         self._ext = ext
 
     def include(self, entry):
-        if not self._ext._uuid_cb.isSelected():
-            return True
         idx = int(entry.getIdentifier())
-        if 0 <= idx < len(self._ext._records):
-            return self._ext._records[idx].get("class_id") not in (0, 1, 10, 26)
+        if not (0 <= idx < len(self._ext._records)):
+            return True
+        rec = self._ext._records[idx]
+        if rec.get("normalized", "") in self._ext._ignored_values:
+            return False
+        cid = rec.get("class_id", -1)
+        if self._ext._uuid_cb.isSelected() and cid in (0, 1, 10, 26):
+            return False
+        mode = str(self._ext._show_combo.getSelectedItem())
+        if mode == "Secrets & JWTs":
+            is_alg_none = any("Unsigned / Truncated 2-part JWT" in n for n in rec.get("notes", []))
+            return cid in (25, 28) or is_alg_none
+        if mode == "Hashes & KDFs":
+            return cid not in (25, 26, 28, 29, 30)
+        if mode == "Crackable":
+            return rec.get("hashcat_mode", "N/A") != "N/A" or rec.get("john_format", "N/A") != "N/A"
         return True
 
 
@@ -139,6 +152,7 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
 
         self._executor = Executors.newFixedThreadPool(4)
         self._seen = set()
+        self._ignored_values = set()
         self._records = []
         self._last_err_log = 0.0
         self._offline = False
@@ -173,6 +187,11 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
 
         self._uuid_cb = JCheckBox("Hide Noisy (UUID/8-16Hex/DES)", True, actionPerformed=self._on_filter_toggle)
         top.add(self._uuid_cb)
+
+        top.add(JLabel("Show:"))
+        self._show_combo = JComboBox(["All", "Secrets & JWTs", "Hashes & KDFs", "Crackable"])
+        self._show_combo.addActionListener(self._on_filter_toggle)
+        top.add(self._show_combo)
 
         test_btn = JButton("Test Connection", actionPerformed=self._on_test_conn)
         top.add(test_btn)
@@ -224,11 +243,13 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
         self._mi_copy_hc = JMenuItem("Copy Hashcat Command", actionPerformed=self._on_copy_hashcat)
         self._mi_copy_john = JMenuItem("Copy John Command", actionPerformed=self._on_copy_john)
         self._mi_repeater = JMenuItem("Send Request to Repeater", actionPerformed=self._on_send_repeater)
+        self._mi_ignore = JMenuItem("Ignore this value (all URLs)", actionPerformed=self._on_ignore_value)
         self._popup.add(self._mi_copy_val)
         self._popup.add(self._mi_copy_hc)
         self._popup.add(self._mi_copy_john)
         self._popup.addSeparator()
         self._popup.add(self._mi_repeater)
+        self._popup.add(self._mi_ignore)
 
         table_scroll = JScrollPane(self._table)
 
@@ -349,8 +370,21 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
         self._sorter.setRowFilter(_NoisyRowFilter(self))
         self._status_lbl.setText("Live (%d visible / %d total)" % (self._table.getRowCount(), len(self._records)))
 
+    def _on_ignore_value(self, _event):
+        rec = self._get_selected_record()
+        if rec is None:
+            return
+        val = rec.get("normalized", "")
+        if val:
+            self._ignored_values.add(val)
+            self._sorter.setRowFilter(_NoisyRowFilter(self))
+            self._status_lbl.setText(
+                "Ignored value (%d visible / %d total)" % (self._table.getRowCount(), len(self._records))
+            )
+
     def _on_clear(self, _event):
         self._seen.clear()
+        self._ignored_values.clear()
         self._records = []
         self._model.setRowCount(0)
         self._detail.setText("")
