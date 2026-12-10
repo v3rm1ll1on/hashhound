@@ -17,6 +17,7 @@ from hashhound.forensics import (
     build_hashcat_cmd,
     preprocess_input,
 )
+from hashhound.signatures import match_stage1_signature
 
 
 def _softmax(x: np.ndarray) -> np.ndarray:
@@ -47,21 +48,67 @@ def analyze_batch(
         return []
 
     prepped = [preprocess_input(txt) for txt in raw_items]
-    encoded = [encode_string(w) for w, _ in prepped]
-    all_ids = np.stack([e[0] for e in encoded], axis=0)
-    all_meta = np.array([e[1] for e in encoded], dtype=np.float32)
 
-    raw_logits_chunks = []
-    with _INFERENCE_LOCK:
-        for s in range(0, len(raw_items), batch_size):
-            out = session.run(None, {"char_ids": all_ids[s:s + batch_size], "meta": all_meta[s:s + batch_size]})[0]
-            raw_logits_chunks.append(out)
-    raw_logits_all = np.concatenate(raw_logits_chunks, axis=0)
+    # Stage 1: fast deterministic signature catalog for unambiguous structured Hashcat formats
+    stage1_hits: dict[int, dict] = {}
+    nn_indices: list[int] = []
+    for i, (work_txt, _) in enumerate(prepped):
+        sig = match_stage1_signature(work_txt)
+        if sig is not None:
+            stage1_hits[i] = sig
+        else:
+            nn_indices.append(i)
+
+    # Stage 2: batched ONNX neural inference for unstructured / ambiguous strings
+    nn_encoded: dict[int, tuple[np.ndarray, list[float]]] = {}
+    nn_logits: dict[int, np.ndarray] = {}
+    if nn_indices:
+        enc_list = [encode_string(prepped[i][0]) for i in nn_indices]
+        all_ids = np.stack([e[0] for e in enc_list], axis=0)
+        all_meta = np.array([e[1] for e in enc_list], dtype=np.float32)
+
+        raw_logits_chunks = []
+        with _INFERENCE_LOCK:
+            for s in range(0, len(nn_indices), batch_size):
+                out = session.run(None, {"char_ids": all_ids[s:s + batch_size], "meta": all_meta[s:s + batch_size]})[0]
+                raw_logits_chunks.append(out)
+        raw_logits_all = np.concatenate(raw_logits_chunks, axis=0)
+        for pos, orig_i in enumerate(nn_indices):
+            nn_encoded[orig_i] = enc_list[pos]
+            nn_logits[orig_i] = raw_logits_all[pos]
 
     results: list[dict] = []
     for i, raw_txt in enumerate(raw_items):
         work_txt, pre_notes = prepped[i]
-        logits, c_notes = apply_hybrid_constraints(raw_logits_all[i], work_txt)
+        if i in stage1_hits:
+            sig = stage1_hits[i]
+            _, meta_vec = encode_string(work_txt)
+            hc_flag = sig["hashcat_mode"]
+            results.append({
+                "input": raw_txt.strip(),
+                "normalized": work_txt,
+                "length": len(work_txt),
+                "entropy": round(meta_vec[1] * 6.0, 2),
+                "type": sig["type"],
+                "class_id": sig["class_id"],
+                "confidence": 1.0,
+                "hashcat_mode": hc_flag,
+                "hashcat_cmd": build_hashcat_cmd(hc_flag, sig["class_id"], work_txt, pre_notes),
+                "hashcat_all": sig["hashcat_all"],
+                "john_format": sig["john_format"],
+                "low_confidence": False,
+                "notes": pre_notes,
+                "top_k": [{
+                    "class_id": sig["class_id"],
+                    "type": sig["type"],
+                    "confidence": 1.0,
+                    "hashcat": sig["hashcat_all"],
+                    "description": sig["description"],
+                }],
+            })
+            continue
+
+        logits, c_notes = apply_hybrid_constraints(nn_logits[i], work_txt)
         notes = pre_notes + c_notes
         probs = _softmax(logits)
         top_idx = np.argsort(probs)[::-1][:top_k]
@@ -84,7 +131,7 @@ def analyze_batch(
             "input": raw_txt.strip(),
             "normalized": work_txt,
             "length": len(work_txt),
-            "entropy": round(encoded[i][1][1] * 6.0, 2),
+            "entropy": round(nn_encoded[i][1][1] * 6.0, 2),
             "type": best["type"],
             "class_id": best["class_id"],
             "confidence": best["confidence"],

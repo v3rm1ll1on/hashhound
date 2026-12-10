@@ -5,7 +5,7 @@ HASH_CLASSES: list[tuple[str, str, str]] = [
     ("CRC32 / 8-Hex",              "-m 11500",                     "32-bit CRC32 / Adler32 hex checksum"),
     ("Half-MD5 / MySQL3 (16-Hex)", "-m 5100 / -m 200",             "64-bit hex hash (Half-MD5, MySQL 3.23, xxHash64)"),
     ("MD5 / NTLM (32-Hex)",        "-m 0 (MD5) / -m 1000 (NTLM)",  "128-bit raw hex hash (MD5, NTLM, MD4)"),
-    ("SHA-1 (40-Hex)",             "-m 100",                       "160-bit SHA-1 / RIPEMD-160 hex hash"),
+    ("SHA-1 (40-Hex)",             "-m 100",                       "160-bit SHA-1 / RIPEMD-160 / unprefixed MySQL5 hex hash"),
     ("SHA-224 (56-Hex)",           "-m 1300 / -m 17300",           "224-bit SHA-224 / SHA3-224 hex hash"),
     ("SHA-256 (64-Hex)",           "-m 1400 / -m 17400",           "256-bit SHA-256 / SHA3-256 / BLAKE2s hex"),
     ("SHA-384 (96-Hex)",           "-m 10800 / -m 17500",          "384-bit SHA-384 / SHA3-384 hex hash"),
@@ -91,6 +91,8 @@ JOHN_FORMATS: dict[int, str] = {
 
 # Exact John the Ripper format overrides by Hashcat mode
 HASHCAT_TO_JOHN: dict[str, str] = {
+    "-m 610": "raw-blake2",
+    "-m 620": "raw-blake2",
     "-m 110": "raw-sha1",
     "-m 124": "django",
     "-m 1410": "raw-sha256",
@@ -116,8 +118,20 @@ HASHCAT_TO_JOHN: dict[str, str] = {
     "-m 13000": "RAR5",
     "-m 13600": "ZIP",
     "-m 14600": "LUKS",
+    "-m 14700": "dmg",
+    "-m 15300": "DPAPI",
+    "-m 15600": "ethereum",
+    "-m 16600": "electrum",
     "-m 16800": "wpapsk-pmk",
+    "-m 16900": "ansible",
+    "-m 17010": "gpg",
     "-m 17200": "PKZIP",
+    "-m 19800": "krb5pa-sha1",
+    "-m 19900": "krb5pa-sha1",
+    "-m 22911": "SSH",
     "-m 24100": "mongodb-scram",
+    "-m 24410": "pfx",
     "-m 25000": "snmp",
+    "-m 26000": "mozilla",
+    "-m 26600": "metamask",
 }
