@@ -80,42 +80,72 @@ _TAGGED_HEX_RE = re.compile(r"^(md5|sha1|sha-1|sha224|sha256|sha-256|sha384|sha5
 _USER_HASH_RE = re.compile(r"^([A-Za-z0-9._@-]{1,32}):([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{56}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128})$")
 _B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 _TOKEN_EXTRACT_RE = re.compile(r'[^\s"\',;<>()\[\]]{8,}')
+_KEY_VAL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}=(.{8,})$")
 _HC_MODE_RE = re.compile(r"-m\s+\d+")
 _DIGEST_BYTE_LENS = {16, 20, 28, 32, 48, 64}
 _RAW_HEX_LENGTHS = {0: 8, 1: 16, 2: 32, 3: 40, 4: 56, 5: 64, 6: 96, 7: 128}
+_JWT_PREFIXES = ("eyJ", "ew", "eyA")
+
+# Precomputed ASCII Lookup Tables (0..255) for fast single-pass NumPy encoding
+_CHAR_ID_LUT = np.full(256, 97, dtype=np.int64)
+for _c in range(32, 127):
+    _CHAR_ID_LUT[_c] = _c - 31
+_HEX_LUT = np.zeros(256, dtype=np.uint8)
+for _ch in b"0123456789abcdefABCDEF":
+    _HEX_LUT[_ch] = 1
+_DIG_LUT = np.zeros(256, dtype=np.uint8)
+for _ch in b"0123456789":
+    _DIG_LUT[_ch] = 1
+_LOW_LUT = np.zeros(256, dtype=np.uint8)
+for _ch in range(ord("a"), ord("z") + 1):
+    _LOW_LUT[_ch] = 1
+_UPP_LUT = np.zeros(256, dtype=np.uint8)
+for _ch in range(ord("A"), ord("Z") + 1):
+    _UPP_LUT[_ch] = 1
+_CRYPT_LUT = np.zeros(256, dtype=np.uint8)
+for _ch in b"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz":
+    _CRYPT_LUT[_ch] = 1
 
 
-def encode_string(s: str, max_len: int = 160) -> tuple[list[int], list[float]]:
+def encode_string(s: str, max_len: int = 160) -> tuple[np.ndarray, list[float]]:
     s_strip = s.strip().strip('"').strip("'")
-    ids = [0] * max_len
-    n = min(len(s_strip), max_len)
-    for i in range(n):
-        c = ord(s_strip[i])
-        ids[i] = (c - 31) if 32 <= c <= 126 else 97
-
+    raw = s_strip.encode("utf-8", errors="replace")
     length = len(s_strip)
     denom = max(length, 1)
-    n_hex = sum(1 for c in s_strip if c in _HEX_SET)
-    n_dig = sum(1 for c in s_strip if c.isdigit())
-    n_low = sum(1 for c in s_strip if "a" <= c <= "z")
-    n_upp = sum(1 for c in s_strip if "A" <= c <= "Z")
+
+    ids = np.zeros(max_len, dtype=np.int64)
+    if raw:
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        n = min(arr.size, max_len)
+        ids[:n] = _CHAR_ID_LUT[arr[:n]]
+
+        n_hex = int(_HEX_LUT[arr].sum())
+        n_dig = int(_DIG_LUT[arr].sum())
+        n_low = int(_LOW_LUT[arr].sum())
+        n_upp = int(_UPP_LUT[arr].sum())
+        n_crypt = int(_CRYPT_LUT[arr].sum())
+        is_pure_hex = 1.0 if n_hex == arr.size else 0.0
+        is_crypt_alpha = 1.0 if n_crypt == arr.size else 0.0
+
+        # Shannon entropy via fast bincount on raw bytes
+        bc = np.bincount(arr)
+        nz = bc[bc > 0] / arr.size
+        ent = float(-np.sum(nz * np.log2(nz)))
+    else:
+        n_hex = n_dig = n_low = n_upp = 0
+        is_pure_hex = is_crypt_alpha = 0.0
+        ent = 0.0
+
     n_dol = s_strip.count("$")
     n_col = s_strip.count(":")
     n_dot = s_strip.count(".")
     n_eq = s_strip.count("=")
     n_dash = s_strip.count("-")
 
-    is_pure_hex = 1.0 if (length > 0 and n_hex == length) else 0.0
-    is_crypt_alpha = 1.0 if (length > 0 and all(c in _CRYPT_SET for c in s_strip)) else 0.0
     starts_dollar = 1.0 if s_strip.startswith("$") else 0.0
     starts_brace = 1.0 if s_strip.startswith("{") and "}" in s_strip[:12] else 0.0
     starts_0100 = 1.0 if (is_pure_hex and s_strip.startswith("0100") and length in (44, 52, 92, 96)) else 0.0
     is_hex_colon = 1.0 if (n_col == 1 and len(s_strip.split(":")[0]) in (32, 40, 64) and all(c in _HEX_SET for c in s_strip.split(":")[0])) else 0.0
-
-    counts: dict[str, int] = {}
-    for c in s_strip:
-        counts[c] = counts.get(c, 0) + 1
-    ent = -sum((v / denom) * math.log2(v / denom) for v in counts.values()) if length > 0 else 0.0
 
     meta = [
         min(length / 160.0, 2.0), ent / 6.0, n_hex / denom, n_dig / denom, n_low / denom, n_upp / denom,
@@ -160,8 +190,10 @@ def _preprocess_input(raw_text: str) -> tuple[str, list[str]]:
         m_uh = _USER_HASH_RE.match(s)
         if m_uh:
             uname, hex_body = m_uh.group(1), m_uh.group(2)
-            notes.append(f"User:Hash leak format ('{uname}:<hash>') -> analyzing {len(hex_body)}-char hex payload")
-            s = hex_body
+            # Do NOT treat hex:hex_salt (e.g. 32-hex:32-hex) as user:hash!
+            if not (len(uname) in (32, 40, 64) and all(c in _HEX_SET for c in uname)):
+                notes.append(f"User:Hash leak format ('{uname}:<hash>') -> analyzing {len(hex_body)}-char hex payload")
+                s = hex_body
 
     if len(s) in (64, 80, 128) and all(c in _HEX_SET for c in s):
         try:
@@ -170,7 +202,7 @@ def _preprocess_input(raw_text: str) -> tuple[str, list[str]]:
             if ascii_hex_ratio >= 0.90:
                 inner = raw_b.decode("ascii", errors="replace")
                 notes.append(f"Double-encoded ASCII-Hex detected ({ascii_hex_ratio*100:.0f}% hex ASCII)! Inner payload: '{inner}'")
-                if ascii_hex_ratio == 1.0:
+                if ascii_hex_ratio >= 0.95:
                     s = inner
         except Exception:
             pass
@@ -191,7 +223,7 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
         if not is_pure_hex or n != req_len:
             out[cls_idx] = neg_inf
 
-    if n >= 4 and n % 2 == 0 and s.isdigit() and int(s[:2]) <= 52:
+    if n >= 4 and n % 2 == 0 and s.isascii() and s.isdigit() and int(s[:2]) <= 52:
         notes.append("Pure decimal digits starting with 00..52 -> could also be reversible Cisco Type 7!")
 
     if is_pure_hex and n in (44, 52, 92, 96) and s.startswith("0100"):
@@ -321,13 +353,13 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
                 notes.append(f"Starts with known file magic bytes ({label}) -- likely raw binary hex dump, not a hash!")
                 break
 
-    if s.startswith("eyJ") and s.count(".") == 4:
+    if s.startswith(_JWT_PREFIXES) and s.count(".") == 4:
         out[25] = max(float(out[25]), 0.0) + 8.0
         notes.append("5-part JWE (JSON Web Encryption: header.enc_key.iv.ciphertext.tag)")
-    elif s.startswith("eyJ") and s.count(".") == 1:
+    elif s.startswith(_JWT_PREFIXES) and s.count(".") == 1:
         out[25] = neg_inf
         notes.append("Unsigned / Truncated 2-part JWT detected (missing .signature / possible alg:none!)")
-    elif not (s.startswith("eyJ") and s.count(".") == 2):
+    elif not (s.startswith(_JWT_PREFIXES) and s.count(".") == 2):
         out[25] = neg_inf
 
     is_b64_digest, is_b64_ascii = _check_base64_digest(s)
@@ -371,7 +403,7 @@ def analyze_batch(session: ort.InferenceSession, raw_items: list[str], batch_siz
 
     prepped = [_preprocess_input(txt) for txt in raw_items]
     encoded = [encode_string(w) for w, _ in prepped]
-    all_ids = np.array([e[0] for e in encoded], dtype=np.int64)
+    all_ids = np.stack([e[0] for e in encoded], axis=0)
     all_meta = np.array([e[1] for e in encoded], dtype=np.float32)
 
     raw_logits_chunks = []
@@ -423,13 +455,15 @@ def extract_candidates(lines: list[str]) -> list[str]:
     for line in lines:
         for tok in _TOKEN_EXTRACT_RE.findall(line):
             tok = tok.strip(".,;:")
-            cands = [tok]
-            if "=" in tok and (not tok.endswith("=") or tok.index("=") < len(tok) - 2):
-                cands.append(tok.split("=", 1)[1].strip("\"'"))
-            for c in cands:
-                if len(c) >= 8 and c not in seen:
-                    seen.add(c)
-                    out.append(c)
+            m_kv = _KEY_VAL_RE.match(tok)
+            if m_kv and not _B64_RE.match(tok):
+                # Prefer only the value side of key=value to avoid duplicate plaintext entries
+                cand = m_kv.group(1).strip("\"'")
+            else:
+                cand = tok
+            if len(cand) >= 8 and cand not in seen:
+                seen.add(cand)
+                out.append(cand)
     return out
 
 
@@ -487,7 +521,7 @@ def main() -> None:
             print(json.dumps(r, ensure_ascii=False))
     elif args.hashcat:
         for r in filtered:
-            print(f"{r['hashcat_mode']:<10}\t{r['type']:<28}\t{r['confidence']*100:5.1f}%\t{r['normalized']}")
+            print(f"{r['hashcat_mode']}\t{r['type']}\t{r['confidence']*100:.1f}%\t{r['normalized']}")
     else:
         for r in filtered:
             print_pretty(r)
