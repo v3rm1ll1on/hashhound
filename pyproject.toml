@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hashhound-ai"
-version = "1.0.0"
+version = "1.0.1"
 description = "Hybrid neural and forensics identifier for hashes, KDFs, auth tickets, and secrets."
 readme = "README.md"
 license = "MIT"

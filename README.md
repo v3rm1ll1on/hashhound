@@ -1,7 +1,7 @@
 # hashhound
 
 Hybrid neural + rule-based identifier for hashes, KDFs, authentication tickets, and secrets.
-Runs standalone on CPU via ONNX Runtime (`~1.8 MB` model, no PyTorch required).
+Runs standalone on CPU via ONNX Runtime (`1.8 MB` model, no PyTorch required).
 
 ## Why not regex-only?
 
@@ -34,7 +34,7 @@ cd hashhound
 pip install .
 ```
 
-## Usage
+## CLI Usage
 
 ```bash
 # Single hash
@@ -49,6 +49,34 @@ cat dump.txt | hashhound --jsonl
 # Extract hashes and secrets from unstructured logs or .env files
 hashhound --file app.log --extract --only-hashes --min-conf 0.75
 ```
+
+### Example Output
+
+```text
+$ cat dump.txt | hashhound --hashcat --only-hashes
+-m 3200    bcrypt ($2a/$2b/$2y$)         100.0%  $2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW
+N/A        Argon2id/i/d                  100.0%  $argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQxMjM0NTY3OA$...
+-m 1731    MSSQL 2012+ (0x0200...)       100.0%  02003a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f...
+-m 13100   Kerberos 5 TGS-REP            100.0%  $krb5tgs$23$*user$CORP.LOCAL$MSSQLSvc/db01.corp.local:1433*$...
+-m 10      Salted Raw Hash (hex:salt)    100.0%  5f4dcc3b5aa765d61d8327deb882cf99:salt1234
+```
+
+## Python API
+
+```python
+from hashhound import identify, identify_batch
+
+res = identify("$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW")
+# {'type': 'bcrypt ($2a/$2b/$2y$)', 'confidence': 1.0, 'hashcat_mode': '-m 3200', 'entropy': 4.96, ...}
+
+results = identify_batch(["d41d8cd98f00b204e9800998ecf8427e", "ghp_9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f"])
+```
+
+## Performance
+
+- **Model footprint:** `1.8 MB` ONNX (`hashhound.onnx`), zero PyTorch dependency
+- **Warm single-call latency:** `~1.1 ms` on CPU
+- **Batched throughput:** `~1,800 hashes/sec` on CPU (`identify_batch` / `--file` / `stdin`)
 
 ## Options
 
