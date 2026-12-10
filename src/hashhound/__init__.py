@@ -3,7 +3,7 @@
 from functools import lru_cache
 from hashhound.cli import analyze_batch, load_onnx_session
 
-__version__ = "1.0.2"
+__version__ = "1.1.0"
 __all__ = ["__version__", "identify", "identify_batch"]
 
 
@@ -17,6 +17,6 @@ def identify(text: str, top_k: int = 3) -> dict:
     return analyze_batch(_get_session(), [text], top_k=top_k)[0]
 
 
-def identify_batch(items: list[str], batch_size: int = 512, top_k: int = 3) -> list[dict]:
+def identify_batch(items: list[str], batch_size: int = 256, top_k: int = 3) -> list[dict]:
     """Identify a batch of strings using batched ONNX inference."""
     return analyze_batch(_get_session(), items, batch_size=batch_size, top_k=top_k)

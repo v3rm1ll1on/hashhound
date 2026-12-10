@@ -1,13 +1,13 @@
 """
-hashhound v5.0 (Standalone ONNX Edition)
+hashhound (Standalone ONNX Edition)
 Zero-PyTorch, 43-Class Hybrid Neural + Forensics Hash, KDF, AD, DB, Network & Secret Identifier.
 Requires only: onnxruntime, numpy, and hashhound.onnx.
 """
 
 import argparse
 import base64
+from collections import Counter
 import json
-import math
 import os
 import re
 import sys
@@ -65,7 +65,7 @@ _HEX_SET = set("0123456789abcdefABCDEF")
 _CRYPT_SET = set("./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
 _LDAP_RE = re.compile(r"^\{[A-Za-z0-9-]{2,14}\}[A-Za-z0-9+/=:$-]+$")
 _SALTED_HEX_RE = re.compile(r"^([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128})[:$][^\s:$]+$")
-_DJANGO_SALTED_RE = re.compile(r"^(sha1|md5|sha256)\$[^$\s]+\$[0-9a-fA-F]{32,64}$", re.IGNORECASE)
+_DJANGO_SALTED_RE = re.compile(r"^(sha1|md5|sha256)\$([^$\s]+)\$[0-9a-fA-F]{32,64}$", re.IGNORECASE)
 _COLON_PBKDF2_RE = re.compile(r"^(?:pbkdf2:)?(sha1|sha256|sha512):\d+:[^:\s]+:[^:\s]+$", re.IGNORECASE)
 _NETNTLM_RE = re.compile(r"^[^:\s]+::[^:\s]*:([0-9a-fA-F]+):([0-9a-fA-F]+):([0-9a-fA-F]+)$")
 _URL_ENC_RE = re.compile(r"%[0-9a-fA-F]{2}")
@@ -77,14 +77,72 @@ _WPA_16800_RE = re.compile(r"^[0-9a-fA-F]{32}\*[0-9a-fA-F]{12}\*[0-9a-fA-F]{12}\
 _FORTIGATE_RE = re.compile(r"^AK[12][A-Za-z0-9+/=]{50,72}$")
 _UUID_RE = re.compile(r"^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$")
 _TAGGED_HEX_RE = re.compile(r"^(md5|sha1|sha-1|sha224|sha256|sha-256|sha384|sha512|sha-512|ntlm)[:=]([0-9a-fA-F]+)$", re.IGNORECASE)
-_USER_HASH_RE = re.compile(r"^([A-Za-z0-9._@-]{1,32}):([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{56}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128})$")
+_USER_HASH_RE = re.compile(r"^([A-Za-z0-9._@-]{1,64}):([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{56}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128})$")
+_SHADOW_HTPASSWD_RE = re.compile(r"^([A-Za-z0-9._@-]{1,64}):(\$[^\s]+?)(?::\d*:\d*:\d*:\d*(?::.*)?)?$")
+_GNUSUM_RE = re.compile(r"^([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{56}|[0-9a-fA-F]{64}|[0-9a-fA-F]{96}|[0-9a-fA-F]{128})\s+\*?([^\s]+)$")
+_BSDSUM_RE = re.compile(r"^(MD5|SHA1|SHA224|SHA256|SHA384|SHA512|SHA2-256|SHA2-512)\s*\(([^)]+)\)\s*=\s*([0-9a-fA-F]{32,128})$", re.IGNORECASE)
+_HEX0X_RE = re.compile(r"^0x([0-9a-fA-F]{32}|[0-9a-fA-F]{56}|[0-9a-fA-F]{64}|[0-9a-fA-F]{96}|[0-9a-fA-F]{128})$", re.IGNORECASE)
+_SSH_FP_RE = re.compile(
+    r"^(?:(?:SHA1|SHA256|SHA512):[A-Za-z0-9+/=-]{27,96}|"
+    r"(?:MD5:)?(?:(?:[0-9a-fA-F]{2}:){15}|(?:[0-9a-fA-F]{2}:){19}|(?:[0-9a-fA-F]{2}:){31}|(?:[0-9a-fA-F]{2}:){63})[0-9a-fA-F]{2})$"
+)
 _B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+_B64URL_RE = re.compile(r"^[A-Za-z0-9_-]{22,88}={0,2}$")
+_B64URL_DIGEST_LENS = {22, 24, 27, 28, 38, 40, 43, 44, 64, 86, 88}
 _TOKEN_EXTRACT_RE = re.compile(r'[^\s"\',;<>()\[\]]{8,}')
 _KEY_VAL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}=(.{8,})$")
 _HC_MODE_RE = re.compile(r"-m\s+\d+")
 _DIGEST_BYTE_LENS = {16, 20, 28, 32, 48, 64}
 _RAW_HEX_LENGTHS = {0: 8, 1: 16, 2: 32, 3: 40, 4: 56, 5: 64, 6: 96, 7: 128}
 _JWT_PREFIXES = ("eyJ", "ew", "eyA")
+_B64_UNWRAP_PREFIXES = (
+    "$2a$", "$2b$", "$2y$", "$2x$", "$argon2", "$6$", "$5$", "$1$", "$y$",
+    "$apr1$", "$md5$", "$P$", "$H$", "$S$", "$scrypt$", "$s2$", "$7$",
+    "$krb5", "$DCC2$", "$dcc2$", "$bitlocker$", "$luks$", "$keepass$",
+    "$7z$", "$rar5$", "$zip2$", "$pkzip2$", "$pdf$", "$office$", "$bitcoin$",
+    "$BLAKE2$", "$blake2$", "$ml$", "$4$", "$8$", "$9$", "$SNMPv3$",
+    "pbkdf2_", "$pbkdf2", "$sha1$", "SCRAM-SHA-", "WPA*01*", "WPA*02*",
+    "{SSHA", "{SHA", "{SMD5", "{X-PBKDF2}", "{PKCS5S2}", "eyJ",
+)
+_PREFIX_RULES: tuple[tuple[int, tuple[str, ...], int], ...] = (
+    (11, ("$P$", "$H$", "$S$"), 30),
+    (12, ("$1$", "$apr1$", "$md5$"), 26),
+    (13, ("$5$",), 50),
+    (14, ("$6$",), 90),
+    (15, ("$y$",), 40),
+    (16, ("$2a$", "$2b$", "$2y$", "$2x$"), 59),
+    (17, ("$argon2id$", "$argon2i$", "$argon2d$"), 40),
+    (18, ("$BLAKE2$", "$blake2$"), 70),
+    (21, ("pbkdf2_sha256$", "$pbkdf2-sha256$", "$pbkdf2-sha512$", "$pbkdf2-sha1$", "$pbkdf2$", "$sha1$", "$ml$"), 32),
+    (22, ("$scrypt$", "scrypt:", "$s2$", "$7$"), 32),
+    (24, ("$krb5tgs$",), 40),
+    (32, ("$krb5asrep$", "$krb5pa$"), 40),
+    (33, ("$DCC2$", "$dcc2$"), 40),
+    (34, ("$bitlocker$", "$luks$"), 40),
+    (36, ("SCRAM-SHA-256$", "SCRAM-SHA-1$"), 40),
+    (39, ("WPA*01*", "WPA*02*"), 50),
+    (40, ("$4$", "$8$", "$9$", "$SNMPv3$", "$snmpv3$"), 35),
+    (41, ("$keepass$",), 40),
+    (42, ("$7z$", "$rar5$", "$zip2$", "$pkzip2$", "$pdf$", "$office$", "$bitcoin$"), 30),
+)
+_REGEX_RULES: tuple[tuple[int, re.Pattern[str]], ...] = (
+    (19, _LDAP_RE), (20, _SALTED_HEX_RE), (26, _UUID_RE),
+    (31, _SAM_RE), (35, _MSSQL12_RE), (37, _PG_MD5_RE), (38, _ORACLE_RE),
+)
+_FILE_MAGIC_SIGS: tuple[tuple[str, str], ...] = (
+    ("504b0304", "ZIP / DOCX / JAR (PK\\x03\\x04)"),
+    ("25504446", "PDF (%PDF)"),
+    ("89504e47", "PNG image"),
+    ("7f454c46", "Linux ELF binary"),
+    ("ffd8ffe0", "JPEG image (JFIF)"),
+    ("ffd8ffe1", "JPEG image (EXIF)"),
+    ("ffd8ffdb", "JPEG image (raw)"),
+    ("1f8b08", "GZIP archive"),
+    ("4d5a9000", "Windows PE/EXE/DLL (MZ)"),
+    ("52617221", "RAR archive (Rar!)"),
+    ("377abcaf", "7-Zip archive"),
+    ("53514c69", "SQLite 3 database"),
+)
 
 # Precomputed ASCII Lookup Tables (0..255) for fast single-pass NumPy encoding
 _CHAR_ID_LUT = np.full(256, 97, dtype=np.int64)
@@ -157,11 +215,21 @@ def encode_string(s: str, max_len: int = 160) -> tuple[np.ndarray, list[float]]:
 
 
 def _check_base64_digest(s: str) -> tuple[bool, bool]:
-    if len(s) < 20 or len(s) % 4 != 0 or not _B64_RE.match(s):
+    if len(s) < 20 or all(c in _HEX_SET for c in s):
         return False, False
-    try:
-        raw = base64.b64decode(s, validate=True)
-    except Exception:
+    raw = b""
+    if len(s) % 4 == 0 and _B64_RE.match(s):
+        try:
+            raw = base64.b64decode(s, validate=True)
+        except Exception:
+            return False, False
+    elif len(s) in _B64URL_DIGEST_LENS and _B64URL_RE.match(s):
+        try:
+            padded = s + ("=" * ((4 - len(s) % 4) % 4))
+            raw = base64.urlsafe_b64decode(padded)
+        except Exception:
+            return False, False
+    else:
         return False, False
     if not raw:
         return False, False
@@ -181,10 +249,44 @@ def _preprocess_input(raw_text: str) -> tuple[str, list[str]]:
             notes.append(f"URL-decoded input before analysis -> '{decoded[:64]}'")
             s = decoded
 
-    m_tag = _TAGGED_HEX_RE.match(s)
-    if m_tag:
+    # 1-stage Base64 unwrap for Base64-wrapped MCF/JWT/LDAP/Hex hashes (non-recursive)
+    if len(s) >= 24 and len(s) % 4 == 0 and not all(c in _HEX_SET for c in s) and _B64_RE.match(s):
+        try:
+            raw_b64 = base64.b64decode(s, validate=True)
+            if raw_b64 and sum(1 for b in raw_b64 if 32 <= b <= 126 or b in (9, 10, 13)) / len(raw_b64) >= 0.95:
+                inner_b64 = raw_b64.decode("ascii", errors="ignore").strip()
+                is_inner_hex = len(inner_b64) in (32, 40, 56, 64, 96, 128) and all(c in _HEX_SET for c in inner_b64)
+                if inner_b64.startswith(_B64_UNWRAP_PREFIXES) or is_inner_hex:
+                    notes.append(f"Unwrapped Base64-encoded hash payload -> '{inner_b64[:64]}'")
+                    s = inner_b64
+        except Exception:
+            pass
+
+    m_shadow = _SHADOW_HTPASSWD_RE.match(s)
+    m_gnu = _GNUSUM_RE.match(s) if not m_shadow else None
+    m_bsd = _BSDSUM_RE.match(s) if not (m_shadow or m_gnu) else None
+    m_tag = _TAGGED_HEX_RE.match(s) if not (m_shadow or m_gnu or m_bsd) else None
+    m_0x = _HEX0X_RE.match(s) if not (m_shadow or m_gnu or m_bsd or m_tag or _MSSQL12_RE.match(s)) else None
+
+    if m_shadow:
+        uname, mcf = m_shadow.group(1), m_shadow.group(2)
+        notes.append(f"Shadow/htpasswd entry ('{uname}:<hash>') -> analyzing MCF payload")
+        s = mcf
+    elif m_gnu:
+        hex_body, fname = m_gnu.group(1), m_gnu.group(2)
+        notes.append(f"Checksum file line ('{fname}') -> analyzing {len(hex_body)}-char hex payload")
+        s = hex_body
+    elif m_bsd:
+        alg, fname, hex_body = m_bsd.group(1).upper(), m_bsd.group(2), m_bsd.group(3)
+        notes.append(f"BSD/OpenSSL {alg} checksum ('{fname}') -> analyzing {len(hex_body)}-char hex payload")
+        s = hex_body
+    elif m_tag:
         tag_name, hex_body = m_tag.group(1).upper(), m_tag.group(2)
         notes.append(f"Tagged prefix '{tag_name}' stripped -> analyzing {len(hex_body)}-char hex payload")
+        s = hex_body
+    elif m_0x:
+        hex_body = m_0x.group(1)
+        notes.append(f"0x hex prefix stripped -> analyzing {len(hex_body)}-char hex payload")
         s = hex_body
     else:
         m_uh = _USER_HASH_RE.match(s)
@@ -216,7 +318,7 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
     n = len(s)
     is_pure_hex = (n > 0 and all(c in _HEX_SET for c in s))
     is_crypt = (n > 0 and all(c in _CRYPT_SET for c in s))
-    out = logits.astype(np.float64).copy()
+    out = logits.astype(np.float64)
     neg_inf = -1e9
 
     for cls_idx, req_len in _RAW_HEX_LENGTHS.items():
@@ -239,30 +341,14 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
     if not (n == 13 and is_crypt):
         out[10] = neg_inf
 
-    prefix_rules: list[tuple[int, tuple[str, ...]]] = [
-        (11, ("$P$", "$H$", "$S$")),
-        (12, ("$1$", "$apr1$", "$md5$")),
-        (13, ("$5$",)),
-        (14, ("$6$",)),
-        (15, ("$y$",)),
-        (16, ("$2a$", "$2b$", "$2y$", "$2x$")),
-        (17, ("$argon2id$", "$argon2i$", "$argon2d$")),
-        (18, ("$BLAKE2$", "$blake2$")),
-        (21, ("pbkdf2_sha256$", "$pbkdf2-sha256$", "$pbkdf2-sha512$", "$pbkdf2-sha1$", "$pbkdf2$", "$sha1$", "$ml$")),
-        (22, ("$scrypt$", "scrypt:", "$s2$", "$7$")),
-        (24, ("$krb5tgs$",)),
-        (32, ("$krb5asrep$", "$krb5pa$")),
-        (33, ("$DCC2$", "$dcc2$")),
-        (34, ("$bitlocker$", "$luks$")),
-        (36, ("SCRAM-SHA-256$", "SCRAM-SHA-1$")),
-        (39, ("WPA*01*", "WPA*02*")),
-        (40, ("$4$", "$8$", "$9$", "$SNMPv3$", "$snmpv3$")),
-        (41, ("$keepass$",)),
-        (42, ("$7z$", "$rar5$", "$zip2$", "$pkzip2$", "$pdf$", "$office$", "$bitcoin$")),
-    ]
-    for cls_idx, prefs in prefix_rules:
-        if any(s.startswith(p) for p in prefs):
-            out[cls_idx] += 6.0
+    for cls_idx, prefs, min_len in _PREFIX_RULES:
+        matched_pref = next((p for p in prefs if s.startswith(p)), None)
+        if matched_pref is not None:
+            if n >= min_len:
+                out[cls_idx] += 6.0
+            else:
+                out[cls_idx] = neg_inf
+                notes.append(f"Truncated or malformed '{matched_pref}' hash (len={n} < {min_len})")
         else:
             out[cls_idx] = neg_inf
 
@@ -287,7 +373,8 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
     elif s.startswith(("$SNMPv3$", "$snmpv3$")):
         notes.append("SNMPv3 Auth/Priv ($SNMPv3$ -> Hashcat -m 25000)")
     elif s.startswith(("$BLAKE2$", "$blake2$")):
-        if len(s) - 8 == 64:
+        parts = s.split("$")
+        if len(parts) >= 3 and len(parts[2]) == 64:
             notes.append("64-hex payload after $BLAKE2$ -> BLAKE2s-256 (256-bit), not BLAKE2b-512")
 
     if _WPA_16800_RE.match(s):
@@ -324,13 +411,10 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
         out[23] = max(float(out[23]), 0.0) + 6.0
         if sorted([len(g1), len(g2), len(g3)]) == [16, 48, 48]:
             notes.append("NetNTLMv1 detected (two 48-hex LM/NT responses -> Hashcat -m 5500, NOT -m 5600!)")
-    elif s.startswith("$") or "::" not in s:
+    else:
         out[23] = neg_inf
 
-    for cls_idx, pattern in [
-        (19, _LDAP_RE), (20, _SALTED_HEX_RE), (26, _UUID_RE),
-        (31, _SAM_RE), (35, _MSSQL12_RE), (37, _PG_MD5_RE), (38, _ORACLE_RE),
-    ]:
+    for cls_idx, pattern in _REGEX_RULES:
         if pattern.match(s):
             out[cls_idx] += 6.0
             if cls_idx in (19, 20, 31, 38):
@@ -338,19 +422,20 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
         elif not (cls_idx == 20 and m_dj):
             out[cls_idx] = neg_inf
 
-    if ":" not in s:
+    if not _SSH_FP_RE.match(s):
         out[29] = neg_inf
+
+    if not s.isascii() or ":" in s or any(ord(c) < 33 for c in s):
+        out[28] = neg_inf
 
     if is_pure_hex and n >= 8:
         sl = s.lower()
-        for sig, label in [
-            ("504b0304", "ZIP / DOCX / JAR (PK\\x03\\x04)"),
-            ("25504446", "PDF (%PDF)"),
-            ("89504e47", "PNG image"),
-            ("7f454c46", "Linux ELF binary"),
-        ]:
+        for sig, label in _FILE_MAGIC_SIGS:
             if sl.startswith(sig):
                 notes.append(f"Starts with known file magic bytes ({label}) -- likely raw binary hex dump, not a hash!")
+                if n not in _RAW_HEX_LENGTHS.values():
+                    out[30] += 6.0
+                    out[28] = neg_inf
                 break
 
     if s.startswith(_JWT_PREFIXES) and s.count(".") == 4:
@@ -366,7 +451,9 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
     if is_b64_ascii:
         out[27] = neg_inf
         out[30] += 6.0
-    elif not is_b64_digest:
+    elif is_b64_digest:
+        out[27] = max(float(out[27]), 0.0) + 6.0
+    else:
         out[27] = neg_inf
 
     return out, notes
@@ -387,6 +474,25 @@ def _best_hashcat_flag(base_mode: str, notes: list[str]) -> str:
     return m.group(0) if m else "N/A"
 
 
+def _build_hashcat_cmd(hc_mode: str, class_id: int, work_txt: str, notes: list[str]) -> str:
+    if hc_mode == "N/A":
+        return ""
+    parts = ["hashcat", hc_mode]
+    if class_id not in (24, 32, 33) and any(n.startswith(("Shadow/htpasswd entry", "User:Hash leak format")) for n in notes):
+        parts.append("--username")
+    if class_id == 20:
+        m_dj = _DJANGO_SALTED_RE.match(work_txt)
+        if m_dj:
+            salt = m_dj.group(2)
+        else:
+            sep = ":" if ":" in work_txt else ("$" if "$" in work_txt else "")
+            salt = work_txt.split(sep, 1)[1] if sep else ""
+        if len(salt) >= 8 and len(salt) % 2 == 0 and all(c in _HEX_SET for c in salt):
+            parts.append("--hex-salt")
+    parts.extend(["hashes.txt", "wordlist.txt"])
+    return " ".join(parts)
+
+
 def load_onnx_session() -> ort.InferenceSession:
     onnx_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hashhound.onnx")
     if not os.path.exists(onnx_path):
@@ -394,10 +500,12 @@ def load_onnx_session() -> ort.InferenceSession:
         sys.exit(1)
     opts = ort.SessionOptions()
     opts.log_severity_level = 3
+    opts.intra_op_num_threads = min(os.cpu_count() or 4, 8)
+    opts.inter_op_num_threads = 1
     return ort.InferenceSession(onnx_path, sess_options=opts, providers=["CPUExecutionProvider"])
 
 
-def analyze_batch(session: ort.InferenceSession, raw_items: list[str], batch_size: int = 512, top_k: int = 3) -> list[dict]:
+def analyze_batch(session: ort.InferenceSession, raw_items: list[str], batch_size: int = 256, top_k: int = 3) -> list[dict]:
     if not raw_items:
         return []
 
@@ -432,6 +540,7 @@ def analyze_batch(session: ort.InferenceSession, raw_items: list[str], batch_siz
             })
 
         best = top_preds[0]
+        hc_flag = _best_hashcat_flag(best["hashcat"], notes)
         results.append({
             "input": raw_txt.strip(),
             "normalized": work_txt,
@@ -440,7 +549,8 @@ def analyze_batch(session: ort.InferenceSession, raw_items: list[str], batch_siz
             "type": best["type"],
             "class_id": best["class_id"],
             "confidence": best["confidence"],
-            "hashcat_mode": _best_hashcat_flag(best["hashcat"], notes),
+            "hashcat_mode": hc_flag,
+            "hashcat_cmd": _build_hashcat_cmd(hc_flag, best["class_id"], work_txt, notes),
             "hashcat_all": best["hashcat"],
             "low_confidence": best["confidence"] < 0.65,
             "notes": notes,
@@ -449,12 +559,18 @@ def analyze_batch(session: ort.InferenceSession, raw_items: list[str], batch_siz
     return results
 
 
-def extract_candidates(lines: list[str]) -> list[str]:
-    seen: set[str] = set()
+def extract_candidates(lines: list[str], seen: set[str] | None = None) -> list[str]:
+    if seen is None:
+        seen = set()
     out: list[str] = []
     for line in lines:
         for tok in _TOKEN_EXTRACT_RE.findall(line):
-            tok = tok.strip(".,;:")
+            tok = tok.strip(".,;")
+            if tok.endswith(":") and not tok.endswith("::"):
+                tok = tok[:-1]
+            # Skip dangling 'KEY=' fragments from quoted KEY="value" assignments
+            if tok.endswith("=") and not _B64_RE.match(tok):
+                continue
             m_kv = _KEY_VAL_RE.match(tok)
             if m_kv and not _B64_RE.match(tok):
                 # Prefer only the value side of key=value to avoid duplicate plaintext entries
@@ -467,64 +583,172 @@ def extract_candidates(lines: list[str]) -> list[str]:
     return out
 
 
-def print_pretty(res: dict) -> None:
+def _use_color(args: argparse.Namespace) -> bool:
+    if os.environ.get("NO_COLOR") is not None:
+        return False
+    if args.json or args.jsonl or args.hashcat or args.cmd:
+        return False
+    return sys.stdout.isatty()
+
+
+def print_pretty(res: dict, color: bool = False) -> None:
     clean = res["input"]
     preview = clean if len(clean) <= 72 else clean[:69] + "..."
-    print(f"\nInput:   {preview}")
+    c_bold = "\033[1m" if color else ""
+    c_cyan = "\033[36m" if color else ""
+    c_red = "\033[31m" if color else ""
+    c_grn = "\033[32m" if color else ""
+    c_yel = "\033[33m" if color else ""
+    c_rst = "\033[0m" if color else ""
+
+    print(f"\n{c_bold}Input:{c_rst}   {preview}")
     print(f"Stats:   len={res['length']} | entropy={res['entropy']:.2f} bits/char")
     for rank, pred in enumerate(res["top_k"], 1):
         if rank == 1 or pred["confidence"] >= 0.01:
-            print(f"  #{rank} {pred['type']:<28} | {pred['confidence']*100:6.2f}% | Hashcat: {pred['hashcat']:<30} | {pred['description']}")
+            conf = pred["confidence"]
+            c_conf = (c_grn if conf >= 0.90 else (c_yel if conf >= 0.65 else c_red)) if (color and rank == 1) else ""
+            print(f"  #{rank} {c_conf}{pred['type']:<28} | {conf*100:6.2f}%{c_rst if c_conf else ''} | Hashcat: {pred['hashcat']:<30} | {pred['description']}")
     for note in res["notes"]:
-        print(f"  [*] NOTE: {note}")
+        print(f"  {c_cyan}[*] NOTE: {note}{c_rst}")
     if res["low_confidence"]:
-        print("  [!] LOW CONFIDENCE -- possibly malformed, truncated, or unknown format!")
+        print(f"  {c_red}[!] LOW CONFIDENCE -- possibly malformed, truncated, or unknown format!{c_rst}")
+
+
+def _get_version() -> str:
+    try:
+        from hashhound import __version__
+        return __version__
+    except Exception:
+        return "unknown"
+
+
+def _is_existing_file(s: str) -> bool:
+    if not s or len(s) >= 260 or "\x00" in s:
+        return False
+    try:
+        return os.path.isfile(s)
+    except OSError:
+        return False
+
+
+def _stream_file(path: str, chunk_size: int):
+    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+        buf: list[str] = []
+        for line in fh:
+            s = line.rstrip("\r\n")
+            if s.strip():
+                buf.append(s)
+                if len(buf) >= chunk_size:
+                    yield buf
+                    buf = []
+        if buf:
+            yield buf
+
+
+def _iter_input_chunks(args: argparse.Namespace, chunk_size: int = 256):
+    for fpath in args.file:
+        yield from _stream_file(fpath, chunk_size)
+
+    if args.targets:
+        raw_buf: list[str] = []
+        for t in args.targets:
+            if _is_existing_file(t):
+                if raw_buf:
+                    yield raw_buf
+                    raw_buf = []
+                yield from _stream_file(t, chunk_size)
+            else:
+                raw_buf.append(t)
+                if len(raw_buf) >= chunk_size:
+                    yield raw_buf
+                    raw_buf = []
+        if raw_buf:
+            yield raw_buf
+    elif not args.file and not sys.stdin.isatty():
+        buf: list[str] = []
+        for line in sys.stdin:
+            s = line.rstrip("\r\n")
+            if s.strip():
+                buf.append(s)
+                if len(buf) >= chunk_size:
+                    yield buf
+                    buf = []
+        if buf:
+            yield buf
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="hashhound: Neural + Forensics Hash, KDF & Secret Identifier")
-    parser.add_argument("target", nargs="?", help="Hash or token string to identify (or pipe via stdin)")
-    parser.add_argument("--file", "-f", help="Path to file (one hash per line, or raw log with --extract)")
+    parser.add_argument("targets", nargs="*", help="Hash/token strings or file paths to identify (or pipe via stdin)")
+    parser.add_argument("--file", "-f", action="append", default=[], help="Path to file (repeatable; reads stdin when piped)")
     parser.add_argument("--extract", "-e", action="store_true", help="Extract candidate tokens from unstructured logs/configs")
     parser.add_argument("--json", action="store_true", help="Output results as a JSON array")
     parser.add_argument("--jsonl", action="store_true", help="Output one compact JSON object per line")
     parser.add_argument("--hashcat", action="store_true", help="Output concise '<hashcat_mode>\\t<type>\\t<conf>\\t<normalized>' lines")
+    parser.add_argument("--cmd", action="store_true", help="Output deduplicated ready-to-run Hashcat commands")
     parser.add_argument("--only-hashes", action="store_true", help="Filter out Plaintext/Non-Hash and low-confidence noise")
     parser.add_argument("--min-conf", type=float, default=0.0, help="Minimum confidence threshold (0.0..1.0)")
+    parser.add_argument("--summary", "--stats", dest="summary", action="store_true", help="Print batch summary statistics at the end")
+    parser.add_argument("-V", "--version", action="version", version=f"hashhound {_get_version()}")
     args = parser.parse_args()
 
-    raw_lines: list[str] = []
-    if args.file:
-        with open(args.file, "r", encoding="utf-8", errors="ignore") as fh:
-            raw_lines = [line.rstrip("\r\n") for line in fh if line.strip()]
-    elif args.target:
-        raw_lines = [args.target]
-    elif not sys.stdin.isatty():
-        raw_lines = [line.rstrip("\r\n") for line in sys.stdin if line.strip()]
-    else:
+    if not args.file and not args.targets and sys.stdin.isatty():
         parser.print_help()
         sys.exit(0)
 
-    items = extract_candidates(raw_lines) if args.extract else raw_lines
     session = load_onnx_session()
-    results = analyze_batch(session, items)
+    color = _use_color(args)
+    seen: set[str] = set()
+    seen_cmds: set[str] = set()
+    all_json_results: list[dict] = []
+    total_checked = 0
+    total_shown = 0
+    low_conf_count = 0
+    type_counts: Counter[str] = Counter()
 
-    filtered = [
-        r for r in results
-        if r["confidence"] >= args.min_conf and not (args.only_hashes and (r["class_id"] == 30 or r["low_confidence"]))
-    ]
+    for chunk in _iter_input_chunks(args, chunk_size=256):
+        items = extract_candidates(chunk, seen=seen) if args.extract else chunk
+        if not items:
+            continue
+        results = analyze_batch(session, items, batch_size=256)
+        total_checked += len(results)
+        filtered = [
+            r for r in results
+            if r["confidence"] >= args.min_conf and not (args.only_hashes and (r["class_id"] == 30 or r["low_confidence"]))
+        ]
+        total_shown += len(filtered)
+        for r in filtered:
+            type_counts[r["type"]] += 1
+            if r["low_confidence"]:
+                low_conf_count += 1
+
+        if args.json:
+            all_json_results.extend(filtered)
+        elif args.jsonl:
+            for r in filtered:
+                print(json.dumps(r, ensure_ascii=False), flush=True)
+        elif args.hashcat:
+            for r in filtered:
+                print(f"{r['hashcat_mode']}\t{r['type']}\t{r['confidence']*100:.1f}%\t{r['normalized']}", flush=True)
+        elif args.cmd:
+            for r in filtered:
+                cmd = r["hashcat_cmd"]
+                if cmd and cmd not in seen_cmds:
+                    seen_cmds.add(cmd)
+                    print(cmd, flush=True)
+        else:
+            for r in filtered:
+                print_pretty(r, color=color)
 
     if args.json:
-        print(json.dumps(filtered, indent=2, ensure_ascii=False))
-    elif args.jsonl:
-        for r in filtered:
-            print(json.dumps(r, ensure_ascii=False))
-    elif args.hashcat:
-        for r in filtered:
-            print(f"{r['hashcat_mode']}\t{r['type']}\t{r['confidence']*100:.1f}%\t{r['normalized']}")
-    else:
-        for r in filtered:
-            print_pretty(r)
+        print(json.dumps(all_json_results, indent=2, ensure_ascii=False))
+
+    if args.summary:
+        out_stream = sys.stderr if (args.json or args.jsonl or args.hashcat or args.cmd) else sys.stdout
+        top_str = " | ".join(f"{k}: {v:,}" for k, v in type_counts.most_common(8)) or "none"
+        print(f"\n=== Summary ===", file=out_stream)
+        print(f"Checked: {total_checked:,} | Shown: {total_shown:,} | Low Confidence: {low_conf_count:,}", file=out_stream)
+        print(f"Top types: {top_str}", file=out_stream)
 
 
 if __name__ == "__main__":

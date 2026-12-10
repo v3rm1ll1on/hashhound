@@ -7,10 +7,10 @@ Runs standalone on CPU via ONNX Runtime (`1.8 MB` model, no PyTorch required).
 
 Classic tools like `hashid` match raw regexes and frequently produce false positives on zero-entropy strings, Base64-encoded ASCII text, or raw file headers. `hashhound` combines a character-level CNN/Transformer classifier (43 classes) with deterministic charset, prefix, and decoding checks:
 
-- Distinguishes binary Base64 digests from Base64-encoded ASCII plaintext
-- Flags raw file magic headers (`PK\x03\x04`, `%PDF`, PNG, ELF) and zero-entropy placeholders
-- Pre-processes URL-encoded dumps (`%3A`), `user:hash`, `algo=hex`, and double-encoded ASCII hex
-- Outputs calibrated confidence scores, Hashcat `-m` flags, and `LOW CONFIDENCE` warnings on truncated or unknown inputs
+- Distinguishes binary Base64 / Base64URL digests from Base64-encoded ASCII plaintext, and unwraps Base64-encoded MCF/JWT/hex hashes
+- Flags raw file magic headers (`PK\x03\x04`, `%PDF`, PNG, JPEG, ELF, PE/EXE, GZIP, RAR, 7z, SQLite) and zero-entropy placeholders
+- Pre-processes `/etc/shadow`, `.htpasswd`, `sha256sum`/BSD checksums, URL-encoded dumps (`%3A`), `user:hash`, `algo=hex`, `0x` hex, and double-encoded ASCII hex
+- Outputs calibrated confidence scores, Hashcat `-m` flags, ready-to-run Hashcat commands (`--cmd`), and `LOW CONFIDENCE` warnings on truncated or unknown inputs
 
 ## Supported Formats
 
@@ -37,17 +37,18 @@ pip install .
 ## CLI Usage
 
 ```bash
-# Single hash
+# Single or multiple targets / files
 hashhound '$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW'
+hashhound dump1.txt dump2.txt --only-hashes --summary
 
 # Pipe dump into Hashcat-mode table (filters out plaintext and low-confidence noise)
 cat dump.txt | hashhound --hashcat --only-hashes
 
-# JSONL stream for jq / SIEM pipelines
-cat dump.txt | hashhound --jsonl
+# Generate deduplicated ready-to-run Hashcat commands (auto-adds --username / --hex-salt)
+hashhound -f app.log --extract --only-hashes --cmd
 
-# Extract hashes and secrets from unstructured logs or .env files
-hashhound --file app.log --extract --only-hashes --min-conf 0.75
+# JSONL stream for jq / SIEM pipelines (chunked streaming, constant memory)
+cat dump.txt | hashhound --jsonl
 ```
 
 ### Example Output
@@ -75,19 +76,22 @@ results = identify_batch(["d41d8cd98f00b204e9800998ecf8427e", "ghp_9a8b7c6d5e4f3
 ## Performance
 
 - **Model footprint:** `1.8 MB` ONNX (`hashhound.onnx`), zero PyTorch dependency
-- **Warm single-call latency:** `~1.1 ms` on CPU
-- **Batched throughput:** `~1,800 hashes/sec` on CPU (`identify_batch` / `--file` / `stdin`)
+- **Warm single-call latency:** `~1.0 ms` on CPU
+- **Batched throughput:** `~1,900 hashes/sec` on CPU (`identify_batch` / streamed CLI chunks)
 
 ## Options
 
 | Flag | Description |
 | :--- | :--- |
-| `-f, --file <path>` | Read inputs from file (reads `stdin` automatically when piped) |
-| `-e, --extract` | Tokenize unstructured logs/configs and extract candidate hashes/secrets |
-| `--hashcat` | Tab-separated output: `<mode>\t<type>\t<confidence>\t<normalized>` |
-| `--json` / `--jsonl` | Output full metadata as JSON array or line-delimited JSON |
+| `-f, --file <path>` | Read inputs from file (repeatable; reads `stdin` automatically when piped) |
+| `-e, --extract` | Tokenize unstructured logs/configs/JSON and extract candidate hashes/secrets |
+| `--hashcat` | Clean TSV output: `<mode>\t<type>\t<confidence>\t<normalized>` |
+| `--cmd` | Output deduplicated ready-to-run `hashcat` commands (`--username`, `--hex-salt`) |
+| `--json` / `--jsonl` | Output full metadata as JSON array or streamed line-delimited JSON |
 | `--only-hashes` | Exclude plaintext and low-confidence (`< 0.65`) results |
 | `--min-conf <float>` | Minimum confidence threshold (`0.0` to `1.0`) |
+| `--summary` / `--stats` | Print batch summary counts (written to `stderr` in machine-output modes) |
+| `-V, --version` | Print installed `hashhound` version |
 
 ## Disclaimer
 
