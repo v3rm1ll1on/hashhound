@@ -136,12 +136,15 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
         self._executor = Executors.newFixedThreadPool(4)
         self._seen = set()
         self._records = []
+        self._last_err_log = 0.0
+        self._offline = False
 
         self._build_ui()
         callbacks.customizeUiComponent(self._root)
         callbacks.addSuiteTab(self)
         callbacks.registerHttpListener(self)
         callbacks.registerExtensionStateListener(self)
+        self._on_test_conn(None)
 
         print("[HashHound] Extension loaded! Start local daemon with: hashhound --serve")
 
@@ -336,9 +339,11 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
             try:
                 resp = self._http_get(base + "/health")
                 data = json.loads(resp)
+                self._offline = False
                 msg = "Connected: hashhound v%s" % data.get("version", "?")
-            except Exception as exc:
-                msg = "Connection failed: %s" % str(exc)
+            except Exception:
+                self._offline = True
+                msg = "Server offline -- run: hashhound --serve"
             SwingUtilities.invokeLater(lambda: self._status_lbl.setText(msg))
         self._executor.submit(_check)
 
@@ -438,6 +443,13 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
                 payload = json.dumps({"text": scan_blob, "min_conf": 0.85, "only_hashes": True, "extract": True})
                 raw_out = self._http_post(base_url + "/scan", payload)
                 data = json.loads(raw_out)
+                if self._offline:
+                    self._offline = False
+                    SwingUtilities.invokeLater(
+                        lambda: self._status_lbl.setText(
+                            "Live (%d visible / %d total)" % (self._table.getRowCount(), len(self._records))
+                        )
+                    )
                 findings = data.get("findings", [])
                 if not findings:
                     return
@@ -453,7 +465,14 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
                     f["_service"] = http_service
                     self._append_finding(f)
             except Exception as exc:
-                print("[HashHound] Scan error: %s" % str(exc))
+                self._offline = True
+                SwingUtilities.invokeLater(
+                    lambda: self._status_lbl.setText("Server offline -- run: hashhound --serve")
+                )
+                now = time.time()
+                if now - self._last_err_log >= 15.0:
+                    self._last_err_log = now
+                    print("[HashHound] Server unreachable (%s) -- run: hashhound --serve" % str(exc))
 
         self._executor.submit(_scan_task)
 
