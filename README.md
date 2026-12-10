@@ -88,10 +88,13 @@ Passively scan HTTP traffic (responses, auth/cookie headers, and POST bodies) in
    ```bash
    hashhound --serve
    ```
-2. Download or clone [`integrations/burp/hashhound_burp.py`](integrations/burp/hashhound_burp.py).
+2. Locate the bundled Burp extension (included with `pip install hashhound-ai`, or download from [GitHub](https://github.com/v3rm1ll1on/hashhound/blob/main/integrations/burp/hashhound_burp.py)):
+   ```bash
+   hashhound --burp-path
+   ```
 3. In Burp Suite, open **Extensions → Installed → Add**:
    - **Extension type:** `Python`
-   - **Extension file:** select `hashhound_burp.py`
+   - **Extension file:** paste the path printed by `hashhound --burp-path`
 4. Open the new **`HashHound`** tab and click **Test Connection**.
 
 ### Burp Features
@@ -127,6 +130,7 @@ results = identify_batch(["d41d8cd98f00b204e9800998ecf8427e", "ghp_9a8b7c6d5e4f3
 | `--min-conf <float>` | Minimum confidence threshold (`0.0` to `1.0`) |
 | `--summary` / `--stats` | Print batch summary counts (written to `stderr` in machine-output modes) |
 | `--serve` | Run local HTTP scan server on `127.0.0.1:8765` (`--host`, `--port`) for Burp/ZAP |
+| `--burp-path` | Print the local path to the bundled Burp Suite extension (`hashhound_burp.py`) |
 | `-V, --version` | Print installed `hashhound` version |
 
 ## Disclaimer

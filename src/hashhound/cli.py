@@ -221,8 +221,13 @@ def main() -> None:
     parser.add_argument("--serve", action="store_true", help="Run local HTTP scan server for Burp Suite / ZAP integrations")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host for --serve (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port for --serve (default: 8765)")
+    parser.add_argument("--burp-path", action="store_true", help="Print path to the bundled Burp Suite extension (hashhound_burp.py)")
     parser.add_argument("-V", "--version", action="version", version=f"hashhound {_get_version()}")
     args = parser.parse_args()
+
+    if args.burp_path:
+        print(os.path.join(os.path.dirname(os.path.abspath(__file__)), "hashhound_burp.py"))
+        return
 
     if args.serve:
         from hashhound.server import run_server
