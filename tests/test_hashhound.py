@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from hashhound import __version__, identify, identify_batch
-from hashhound.forensics import extract_candidates
+from hashhound.forensics import extract_candidates, fast_prefilter
 
 
 @pytest.mark.parametrize(
@@ -66,6 +66,23 @@ def test_known_and_subtype_formats(sample, expected_type, expected_hc, expected_
         "std::unordered_map::iterator",
         "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxMzM3Iiwicm9sZSI6ImFkbWluIn0",
         "\u00b2\u00b2\u00b2\u00b2",
+        # Web / JS / CSS / SVG / Enum / Alphabet noise traps
+        "Object.getOwnPropertyNames",
+        "s.resolveWith",
+        "Safari/537.36",
+        "Python/3.13.3",
+        "AppleWebKit/537.36",
+        "X-Content-Type-Options",
+        "js-resourceListItem-92",
+        "!1===E.hidden&&C.requestAnimationFrame?C.requestAnimationFrame",
+        "wp-block-cover-image.has-background-dim.has-background-dim-10",
+        "23.5-56.5T200-840h280v80H200v560h560v-280h80v280q0",
+        "EV_CONNECTOR_TYPE_CCS_COMBO_1",
+        "CookieV2GeolocationJsonApi",
+        "KnownChildProcessBetweenAge13To16CID",
+        "{continue}WP",
+        "0123456789abcdef",
+        "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ0123456789",
     ],
 )
 def test_hard_negatives_rejected(trap):
@@ -89,9 +106,35 @@ def test_unwrapping_and_hashcat_cmds():
     assert r_dj["hashcat_cmd"] == "hashcat -m 124 --hex-salt hashes.txt wordlist.txt"
 
 
-def test_extract_candidates_kv():
+def test_extract_candidates_kv_and_urls():
     cands = extract_candidates(['SPRING_DATASOURCE_PASSWORD_HASH="$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"'])
     assert cands == ["$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"]
+
+    url_line = (
+        'redirect="https://api.example.com/v1/cb?api_key=AIzaSyCmL18misQw9KdwqGaw3zHkitj8vG6QF2Y'
+        '&token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
+        '#access_token=Zx9Cv8Bn7Mm6Lk5Jh4Gf3Ds2Ap1Qw0Er9Ty8Ui7Op"'
+    )
+    url_cands = fast_prefilter(extract_candidates([url_line]))
+    assert "AIzaSyCmL18misQw9KdwqGaw3zHkitj8vG6QF2Y" in url_cands
+    assert "Zx9Cv8Bn7Mm6Lk5Jh4Gf3Ds2Ap1Qw0Er9Ty8Ui7Op" in url_cands
+    assert any(c.startswith("eyJhbGci") for c in url_cands)
+
+
+def test_utf16_bom_file_streaming(tmp_path: Path):
+    utf16_file = tmp_path / "ps_dump.txt"
+    utf16_file.write_bytes(
+        "$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW\r\n"
+        "AKIAIOSFODNN7EXAMPLE\r\n".encode("utf-16")
+    )
+    proc = subprocess.run(
+        [sys.executable, "-m", "hashhound.cli", "-f", str(utf16_file), "--hashcat", "--only-hashes"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "-m 3200\tbcrypt" in proc.stdout
+    assert "AKIAIOSFODNN7EXAMPLE" in proc.stdout
 
 
 def test_cli_split_dir_and_john(tmp_path: Path):
@@ -129,6 +172,6 @@ def test_cli_split_dir_and_john(tmp_path: Path):
 
 
 def test_version_and_batch():
-    assert __version__ == "1.2.1"
+    assert __version__ == "1.3.0"
     res = identify_batch(["d41d8cd98f00b204e9800998ecf8427e", "AKIAIOSFODNN7EXAMPLE"])
     assert len(res) == 2

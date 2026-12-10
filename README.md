@@ -5,17 +5,15 @@
 [![Python 3.10+](https://img.shields.io/pypi/pyversions/hashhound-ai.svg)](https://pypi.org/project/hashhound-ai/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Hybrid neural + forensics identifier for hashes, KDFs, authentication tickets, and secrets.
-Runs standalone on CPU via ONNX Runtime (`1.9 MB` model, no PyTorch required).
+Fast, standalone identifier for hashes, password KDFs, authentication tickets, and leaked secrets — built for pentesting, incident response, and automated triage.
 
-## Why not regex-only?
+## Why hashhound?
 
-Classic tools like `hashid` match raw regexes and frequently produce false positives on zero-entropy strings, Base64-encoded ASCII text, or raw file headers. `hashhound` combines a character-level CNN/Transformer classifier (43 classes) with deterministic charset, prefix, and decoding checks:
+Regex-only tools like classic `hashid` trigger constantly on zero-entropy strings, Base64-encoded text, JS identifiers, or raw file headers. `hashhound` pairs a compact character-level neural classifier (43 classes) with deterministic format, charset, and decoding checks:
 
-- Distinguishes binary Base64 / Base64URL digests from Base64-encoded ASCII plaintext, and unwraps Base64-encoded MCF/JWT/hex hashes
-- Flags raw file magic headers (`PK\x03\x04`, `%PDF`, PNG, JPEG, ELF, PE/EXE, GZIP, RAR, 7z, SQLite) and zero-entropy placeholders
-- Pre-processes `/etc/shadow`, `.htpasswd`, `sha256sum`/BSD checksums, URL-encoded dumps (`%3A`), `user:hash`, `algo=hex`, `0x` hex, and double-encoded ASCII hex
-- Outputs calibrated confidence scores, Hashcat `-m` flags, ready-to-run Hashcat commands (`--cmd`), and `LOW CONFIDENCE` warnings on truncated or unknown inputs
+- **High-signal filtering:** Rejects Base64 plaintext, IPv6/MAC/timestamps, JS/CSS/SVG noise, zero-entropy placeholders, and raw file magic headers (`PK\x03\x04`, `%PDF`, PNG, JPEG, ELF, PE/EXE, GZIP, RAR, 7z, SQLite)
+- **Automatic unwrapping:** Handles `/etc/shadow`, `.htpasswd`, `sha256sum`/BSD checksums, URL-encoded dumps (`%3A`), Base64-wrapped MCF/JWT/hex hashes, `user:hash`, `algo=hex`, `0x` hex, URL query/OAuth fragment secrets, and double-encoded ASCII hex
+- **Actionable output:** Exact Hashcat `-m` flags, ready-to-run Hashcat commands (`--cmd`), John the Ripper `--format` flags (`--john`), auto-bucketed output (`--split-dir`), and calibrated `LOW CONFIDENCE` warnings
 
 ## Supported Formats
 
@@ -23,7 +21,7 @@ Classic tools like `hashid` match raw regexes and frequently produce false posit
 - **Password KDFs:** bcrypt (`$2a$/$2b$/$2y$/$2x$`), Argon2id/i/d, scrypt (`$scrypt$`, `$s2$`, `$7$`), yescrypt (`$y$`), PBKDF2 (SHA1/SHA256/SHA512, Django, macOS `$ml$`, Atlassian `{X-PBKDF2}`), md5crypt/APR1/SunMD5, sha256crypt (`$5$`), sha512crypt (`$6$`), phpass (`$P$/$H$`), Drupal 7 (`$S$`), DES crypt
 - **Enterprise / AD / DB:** SAM/NTDS dumps, NetNTLMv1/v2, Kerberos 5 (TGS-REP, AS-REP, AS-REQ), DCC2, MSSQL 2000/2005/2012+, MySQL5, PostgreSQL (MD5, SCRAM-SHA-256), MongoDB (SCRAM-SHA-1), Oracle 11g/12c (`S:`, `T:`, `H:`), OpenLDAP (`{SSHA}`, `{SHA}`, `{SMD5}`)
 - **Network / Disk / Archives:** WPA/WPA2 (`hc22000`, legacy `hc16800`), Cisco Type 4/8/9, FortiGate (`AK1`/`AK2`), SNMPv3, BitLocker, LUKS, KeePass, 7z, RAR5, PKZIP2, PDF, MS Office, Bitcoin Core (`$bitcoin$`)
-- **Tokens & Non-Hashes:** JWT (3-part) & JWE (5-part), UUID/GUID, SSH/Cert fingerprints, API keys, Base64 digests, plaintext rejection
+- **Tokens & Secrets:** JWT (3-part, flags unsigned `alg:none`), JWE (5-part), UUID/GUID, SSH/Cert fingerprints (`SHA1:`, `SHA256:`, colon-hex), Base64/Base64URL digests, and 25+ cloud/API secret formats plus generic high-entropy tokens
 
 ## Installation
 
@@ -46,7 +44,7 @@ pip install .
 hashhound '$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW'
 hashhound dump1.txt dump2.txt --only-hashes --summary
 
-# Pipe dump into Hashcat-mode table (filters out plaintext and low-confidence noise)
+# Pipe dump into Hashcat-mode TSV (filters out plaintext and low-confidence noise)
 cat dump.txt | hashhound --hashcat --only-hashes
 
 # Generate deduplicated ready-to-run Hashcat commands (auto-adds --username / --hex-salt)
@@ -58,7 +56,7 @@ hashhound -f app.log --extract --only-hashes --split-dir ./buckets --summary
 # Output John the Ripper --format flags
 cat dump.txt | hashhound --john --only-hashes
 
-# JSONL stream for jq / SIEM pipelines (chunked streaming, constant memory)
+# Streamed JSONL for jq / SIEM pipelines (constant memory, supports UTF-8 & UTF-16 BOM)
 cat dump.txt | hashhound --jsonl
 ```
 
@@ -66,12 +64,42 @@ cat dump.txt | hashhound --jsonl
 
 ```text
 $ cat dump.txt | hashhound --hashcat --only-hashes
--m 3200    bcrypt ($2a/$2b/$2y$)         100.0%  $2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW
-N/A        Argon2id/i/d                  100.0%  $argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQxMjM0NTY3OA$...
--m 1731    MSSQL 2012+ (0x0200...)       100.0%  02003a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f...
--m 13100   Kerberos 5 TGS-REP            100.0%  $krb5tgs$23$*user$CORP.LOCAL$MSSQLSvc/db01.corp.local:1433*$...
--m 10      Salted Raw Hash (hex:salt)    100.0%  5f4dcc3b5aa765d61d8327deb882cf99:salt1234
+-m 3200	bcrypt ($2a/$2b/$2y$)	100.0%	$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW
+N/A	Argon2id/i/d	100.0%	$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQxMjM0NTY3OA$...
+-m 12300	Oracle 11g/12c (S:/T:)	100.0%	H:9A8B7C6D5E4F3A2B1C0D9E8F...
+-m 13100	Kerberos 5 TGS-REP	100.0%	$krb5tgs$23$*user$CORP.LOCAL$MSSQLSvc/db01.corp.local:1433*$...
+-m 1410	Salted Raw Hash (hex:salt)	100.0%	9a8b7c6d...$deadbeef12345678
 ```
+
+## Burp Suite Integration
+
+Passively scan HTTP traffic (responses, auth/cookie headers, and POST bodies) in real time directly inside **Burp Suite Community** or **Burp Suite Professional**.
+
+![HashHound Burp Suite Extension](https://raw.githubusercontent.com/v3rm1ll1on/hashhound/main/docs/burp-preview.jpg)
+
+### Requirements
+
+1. **`hashhound-ai`** installed locally (`pip install hashhound-ai`)
+2. **Jython Standalone JAR** (`jython-standalone-2.7.x.jar`, available from [jython.org/download](https://www.jython.org/download)) configured in Burp under **Extensions → Extensions Settings → Python environment**
+
+### Setup
+
+1. Start the local scan daemon (binds strictly to `127.0.0.1:8765`):
+   ```bash
+   hashhound --serve
+   ```
+2. Download or clone [`integrations/burp/hashhound_burp.py`](integrations/burp/hashhound_burp.py).
+3. In Burp Suite, open **Extensions → Installed → Add**:
+   - **Extension type:** `Python`
+   - **Extension file:** select `hashhound_burp.py`
+4. Open the new **`HashHound`** tab and click **Test Connection**.
+
+### Burp Features
+
+- **Live passive scanning** with fast pre-filtering (~10 ms per 200 KB JS/HTML bundle)
+- **Live noise toggle:** `Hide Noisy (UUID/8-16Hex/DES)` switches visibility instantly without re-scanning; `Only In-Scope` limits scanning to your Burp Target Scope
+- **Context-aware right-click menu:** *Copy Secret / Copy Token / Copy Hash*, paste-and-run *Copy Hashcat Command* / *Copy John Command* (with single-quoted inline hash), and *Send Request to Repeater*
+- **Details split-pane & export:** Click any row to inspect commands and forensics notes (`Unwrapped Base64`, `Double-encoded Hex`, `alg:none JWT`); click **Export JSONL** to save all findings
 
 ## Python API
 
@@ -79,23 +107,17 @@ N/A        Argon2id/i/d                  100.0%  $argon2id$v=19$m=65536,t=3,p=4$
 from hashhound import identify, identify_batch
 
 res = identify("$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW")
-# {'type': 'bcrypt ($2a/$2b/$2y$)', 'confidence': 1.0, 'hashcat_mode': '-m 3200', 'entropy': 4.96, ...}
+# {'type': 'bcrypt ($2a/$2b/$2y$)', 'confidence': 1.0, 'hashcat_mode': '-m 3200', 'john_format': 'bcrypt', ...}
 
 results = identify_batch(["d41d8cd98f00b204e9800998ecf8427e", "ghp_9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f"])
 ```
-
-## Performance
-
-- **Model footprint:** `1.8 MB` ONNX (`hashhound.onnx`), zero PyTorch dependency
-- **Warm single-call latency:** `~1.0 ms` on CPU
-- **Batched throughput:** `~1,900 hashes/sec` on CPU (`identify_batch` / streamed CLI chunks)
 
 ## Options
 
 | Flag | Description |
 | :--- | :--- |
 | `-f, --file <path>` | Read inputs from file (repeatable; reads `stdin` automatically when piped) |
-| `-e, --extract` | Tokenize unstructured logs/configs/JSON and extract candidate hashes/secrets |
+| `-e, --extract` | Tokenize unstructured logs/configs/JSON/URLs and extract candidate hashes & secrets |
 | `--hashcat` | Clean TSV output: `<mode>\t<type>\t<confidence>\t<normalized>` |
 | `--john` | Clean TSV output with John the Ripper `--format=...` flags |
 | `--cmd` | Output deduplicated ready-to-run `hashcat` commands (`--username`, `--hex-salt`) |
@@ -104,6 +126,7 @@ results = identify_batch(["d41d8cd98f00b204e9800998ecf8427e", "ghp_9a8b7c6d5e4f3
 | `--only-hashes` | Exclude plaintext and low-confidence (`< 0.65`) results |
 | `--min-conf <float>` | Minimum confidence threshold (`0.0` to `1.0`) |
 | `--summary` / `--stats` | Print batch summary counts (written to `stderr` in machine-output modes) |
+| `--serve` | Run local HTTP scan server on `127.0.0.1:8765` (`--host`, `--port`) for Burp/ZAP |
 | `-V, --version` | Print installed `hashhound` version |
 
 ## Disclaimer

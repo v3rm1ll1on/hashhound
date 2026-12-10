@@ -2,8 +2,11 @@
 
 import os
 import sys
+import threading
 import numpy as np
 import onnxruntime as ort
+
+_INFERENCE_LOCK = threading.Lock()
 
 from hashhound.classes import HASH_CLASSES
 from hashhound.features import encode_string
@@ -49,9 +52,10 @@ def analyze_batch(
     all_meta = np.array([e[1] for e in encoded], dtype=np.float32)
 
     raw_logits_chunks = []
-    for s in range(0, len(raw_items), batch_size):
-        out = session.run(None, {"char_ids": all_ids[s:s + batch_size], "meta": all_meta[s:s + batch_size]})[0]
-        raw_logits_chunks.append(out)
+    with _INFERENCE_LOCK:
+        for s in range(0, len(raw_items), batch_size):
+            out = session.run(None, {"char_ids": all_ids[s:s + batch_size], "meta": all_meta[s:s + batch_size]})[0]
+            raw_logits_chunks.append(out)
     raw_logits_all = np.concatenate(raw_logits_chunks, axis=0)
 
     results: list[dict] = []

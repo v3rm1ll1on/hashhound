@@ -77,8 +77,22 @@ def _is_existing_file(s: str) -> bool:
         return False
 
 
+def _detect_file_encoding(path: str) -> str:
+    try:
+        with open(path, "rb") as bf:
+            head = bf.read(3)
+        if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return "utf-16"
+        if head.startswith(b"\xef\xbb\xbf"):
+            return "utf-8-sig"
+    except OSError:
+        pass
+    return "utf-8"
+
+
 def _stream_file(path: str, chunk_size: int):
-    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+    enc = _detect_file_encoding(path)
+    with open(path, "r", encoding=enc, errors="ignore") as fh:
         buf: list[str] = []
         for line in fh:
             s = line.rstrip("\r\n")
@@ -204,8 +218,16 @@ def main() -> None:
     parser.add_argument("--only-hashes", action="store_true", help="Filter out Plaintext/Non-Hash and low-confidence noise")
     parser.add_argument("--min-conf", type=float, default=0.0, help="Minimum confidence threshold (0.0..1.0)")
     parser.add_argument("--summary", "--stats", dest="summary", action="store_true", help="Print batch summary statistics at the end")
+    parser.add_argument("--serve", action="store_true", help="Run local HTTP scan server for Burp Suite / ZAP integrations")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host for --serve (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8765, help="Bind port for --serve (default: 8765)")
     parser.add_argument("-V", "--version", action="version", version=f"hashhound {_get_version()}")
     args = parser.parse_args()
+
+    if args.serve:
+        from hashhound.server import run_server
+        run_server(host=args.host, port=args.port)
+        return
 
     if not args.file and not args.targets and sys.stdin.isatty():
         parser.print_help()

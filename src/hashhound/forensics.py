@@ -8,7 +8,7 @@ import numpy as np
 from hashhound.classes import HASHCAT_TO_JOHN, JOHN_FORMATS
 from hashhound.features import CRYPT_SET, HEX_SET
 
-_LDAP_RE = re.compile(r"^\{[A-Za-z0-9-]{2,14}\}[A-Za-z0-9+/=:$-]+$")
+_LDAP_RE = re.compile(r"^\{[A-Z][A-Z0-9-]{1,13}\}[A-Za-z0-9+/=:$-]{20,}$")
 _SALTED_HEX_RE = re.compile(r"^([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128})[:$][^\s:$]+$")
 _DJANGO_SALTED_RE = re.compile(r"^(sha1|md5|sha256)\$([^$\s]+)\$[0-9a-fA-F]{32,64}$", re.IGNORECASE)
 _COLON_PBKDF2_RE = re.compile(r"^(?:pbkdf2:)?(sha1|sha256|sha512):\d+:[^:\s]+:[^:\s]+$", re.IGNORECASE)
@@ -35,6 +35,13 @@ _FILENAME_EXT_RE = re.compile(
     r"\.(?:iso|img|tar|gz|tgz|bz2|xz|zip|rar|7z|log|txt|json|ya?ml|xml|csv|sql|pdf|docx?|xlsx?|exe|dll|so|bin|py|js|ts|sh|md|conf|cfg|ini|env)$",
     re.IGNORECASE,
 )
+_PRODUCT_VER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,24}/\d+(?:\.\d+){1,3}$")
+_CODE_IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$")
+_CSS_SELECTOR_RE = re.compile(r"^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+$")
+_SVG_PATH_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?[-+.,\d]*[MmLlHhVvCcSsQqTtAaZz][-+.,\dMmLlHhVvCcSsQqTtAaZz]+$")
+_ENUM_CONST_RE = re.compile(r"^[A-Z0-9]+(?:[_-][A-Z0-9]+){2,}$")
+_PASCAL_WORD_RE = re.compile(r"[A-Z][a-z]{3,}")
+_API_KEY_CHARS_RE = re.compile(r"^[A-Za-z0-9._-]{16,128}$")
 _B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]{22,88}={0,2}$")
 _B64URL_DIGEST_LENS = {22, 24, 27, 28, 38, 40, 43, 44, 64, 86, 88}
@@ -95,8 +102,18 @@ _FILE_MAGIC_SIGS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _is_alpha_constant(s: str) -> bool:
+    sl = s.lower()
+    return (
+        (len(s) >= 12 and s == "".join(sorted(s)))
+        or "abcdefghijk" in sl
+        or "pqrstuvwxyz" in sl
+        or "0123456789" in s
+    )
+
+
 def _check_base64_digest(s: str) -> tuple[bool, bool]:
-    if len(s) < 20 or all(c in HEX_SET for c in s):
+    if len(s) < 20 or all(c in HEX_SET for c in s) or _is_alpha_constant(s):
         return False, False
     raw = b""
     if len(s) % 4 == 0 and _B64_RE.match(s):
@@ -105,6 +122,13 @@ def _check_base64_digest(s: str) -> tuple[bool, bool]:
         except Exception:
             return False, False
     elif len(s) in _B64URL_DIGEST_LENS and _B64URL_RE.match(s):
+        # Unpadded Base64URL: require >=2 digits + >=4 uppercase + lowercase to avoid camelCase/kebab-case IDs
+        if (
+            sum("0" <= c <= "9" for c in s) < 2
+            or sum("A" <= c <= "Z" for c in s) < 4
+            or not any("a" <= c <= "z" for c in s)
+        ):
+            return False, False
         try:
             padded = s + ("=" * ((4 - len(s) % 4) % 4))
             raw = base64.urlsafe_b64decode(padded)
@@ -203,8 +227,11 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
     out = logits.astype(np.float64)
     neg_inf = -1e9
 
+    is_sorted_alpha = _is_alpha_constant(s)
+    unique_hex = len(set(s.lower())) if is_pure_hex else 0
+
     for cls_idx, req_len in _RAW_HEX_LENGTHS.items():
-        if not is_pure_hex or n != req_len:
+        if not is_pure_hex or n != req_len or is_sorted_alpha or (req_len >= 32 and unique_hex < 10):
             out[cls_idx] = neg_inf
 
     if n >= 4 and n % 2 == 0 and s.isascii() and s.isdigit() and int(s[:2]) <= 52:
@@ -220,7 +247,11 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
     if not (s.startswith("*") and n == 41 and all(c in HEX_SET for c in s[1:])):
         out[9] = neg_inf
 
-    if not (n == 13 and is_crypt):
+    is_product_ver = bool(_PRODUCT_VER_RE.match(s))
+    is_code_ident = bool(_CODE_IDENT_RE.match(s))
+    has_digit = any("0" <= c <= "9" for c in s)
+
+    if not (n == 13 and is_crypt) or is_product_ver or is_code_ident or not has_digit:
         out[10] = neg_inf
 
     for cls_idx, prefs, min_len in _PREFIX_RULES:
@@ -332,7 +363,18 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
     if not _SSH_FP_RE.match(s):
         out[29] = neg_inf
 
-    if not s.isascii() or ":" in s or any(ord(c) < 33 for c in s) or _FILENAME_EXT_RE.search(s):
+    if (
+        not _API_KEY_CHARS_RE.match(s)
+        or not has_digit
+        or is_sorted_alpha
+        or _FILENAME_EXT_RE.search(s)
+        or is_product_ver
+        or is_code_ident
+        or _CSS_SELECTOR_RE.match(s)
+        or _SVG_PATH_RE.match(s)
+        or _ENUM_CONST_RE.match(s)
+        or len(_PASCAL_WORD_RE.findall(s)) >= 3
+    ):
         out[28] = neg_inf
 
     if is_pure_hex and n >= 8:
@@ -401,8 +443,59 @@ def build_hashcat_cmd(hc_mode: str, class_id: int, work_txt: str, notes: list[st
     return " ".join(parts)
 
 
+_URL_OR_PATH_RE = re.compile(r"^(?:https?://|wss?://|//|/)", re.IGNORECASE)
+
+
+def fast_prefilter(items: list[str]) -> list[str]:
+    """Drop obvious HTML/JS/CSS non-hash tokens in microseconds before ONNX inference."""
+    kept: list[str] = []
+    for s in items:
+        n = len(s)
+        if n < 8 or n > 4096:
+            continue
+        if _URL_OR_PATH_RE.match(s):
+            continue
+        # Must contain at least one digit OR a structural hash/token delimiter ($, :, {, *, =)
+        has_sig = False
+        for c in s:
+            if ("0" <= c <= "9") or c in "$:{*=":
+                has_sig = True
+                break
+        if not has_sig:
+            continue
+        if s.startswith(_JWT_PREFIXES) and "." in s:
+            kept.append(s)
+            continue
+        if (
+            _CODE_IDENT_RE.match(s)
+            or _CSS_SELECTOR_RE.match(s)
+            or _SVG_PATH_RE.match(s)
+            or _PRODUCT_VER_RE.match(s)
+            or _FILENAME_EXT_RE.search(s)
+        ):
+            continue
+        kept.append(s)
+    return kept
+
+
+def _extract_url_query_values(url_tok: str) -> list[str]:
+    """Extract parameter values from URL query strings (?k=v&...) and OAuth fragments (#access_token=...)."""
+    vals: list[str] = []
+    try:
+        parsed = urllib.parse.urlsplit(url_tok)
+        for part in (parsed.query, parsed.fragment):
+            if part and "=" in part:
+                for _, v in urllib.parse.parse_qsl(part, keep_blank_values=False):
+                    v = v.strip("\"'.,;")
+                    if len(v) >= 8:
+                        vals.append(v)
+    except Exception:
+        pass
+    return vals
+
+
 def extract_candidates(lines: list[str], seen: set[str] | None = None) -> list[str]:
-    """Tokenize unstructured logs/configs/JSON and extract deduplicated candidate strings."""
+    """Tokenize unstructured logs/configs/JSON/URLs and extract deduplicated candidate strings."""
     if seen is None:
         seen = set()
     out: list[str] = []
@@ -413,6 +506,15 @@ def extract_candidates(lines: list[str], seen: set[str] | None = None) -> list[s
                 tok = tok[:-1]
             if tok.endswith("=") and not _B64_RE.match(tok):
                 continue
+
+            # Extract embedded secrets/JWTs from URL query strings & OAuth fragments
+            if _URL_OR_PATH_RE.match(tok) and ("?" in tok or "#" in tok) and "=" in tok:
+                for qv in _extract_url_query_values(tok):
+                    if qv not in seen:
+                        seen.add(qv)
+                        out.append(qv)
+                continue
+
             m_kv = _KEY_VAL_RE.match(tok)
             if m_kv and not _B64_RE.match(tok):
                 cand = m_kv.group(1).strip("\"'")
