@@ -80,12 +80,7 @@ _PREFIX_RULES: tuple[tuple[int, tuple[str, ...], int], ...] = (
     (39, ("WPA*01*", "WPA*02*"), 50),
     (40, ("$4$", "$8$", "$9$", "$SNMPv3$", "$snmpv3$"), 35),
     (41, ("$keepass$",), 40),
-    (42, (
-        "$7z$", "$rar5$", "$zip2$", "$pkzip2$", "$pdf$", "$office$", "$bitcoin$",
-        "$ansible$", "$sshng$", "$gpg$", "$DPAPI$", "$dpapimk$", "$ethereum$",
-        "$electrum$", "$metamask$", "$mozilla$", "$pfx$", "$dmg$", "$1password$",
-        "$cloudkeychain$", "$lastpass$",
-    ), 30),
+    (42, ("$7z$", "$rar5$", "$zip2$", "$pkzip2$", "$pdf$", "$office$", "$bitcoin$"), 30),
 )
 _REGEX_RULES: tuple[tuple[int, re.Pattern[str]], ...] = (
     (19, _LDAP_RE), (20, _SALTED_HEX_RE), (26, _UUID_RE),
@@ -288,30 +283,6 @@ def apply_hybrid_constraints(logits: np.ndarray, raw_text: str) -> tuple[np.ndar
         notes.append("macOS 10.8+ User Password Hash: PBKDF2-HMAC-SHA512 ($ml$ -> Hashcat -m 7100)")
     elif s.startswith("$bitcoin$"):
         notes.append("Bitcoin Core wallet.dat Master Key ($bitcoin$ -> Hashcat -m 11300)")
-    elif s.startswith("$ansible$"):
-        notes.append("Ansible Vault encrypted file ($ansible$ -> Hashcat -m 16900)")
-    elif s.startswith("$sshng$"):
-        notes.append("Encrypted SSH Private Key ($sshng$ -> Hashcat -m 22911 / -m 22921 / -m 22931)")
-    elif s.startswith("$gpg$"):
-        notes.append("GPG / OpenPGP Private Key ($gpg$ -> Hashcat -m 17010)")
-    elif s.startswith(("$DPAPI$", "$dpapimk$")):
-        notes.append("Windows DPAPI Masterkey ($dpapimk$ -> Hashcat -m 15300 / -m 15900)")
-    elif s.startswith("$ethereum$"):
-        notes.append("Ethereum Wallet ($ethereum$ -> Hashcat -m 15600 / -m 15700)")
-    elif s.startswith("$electrum$"):
-        notes.append("Electrum Bitcoin Wallet ($electrum$ -> Hashcat -m 16600 / -m 21700)")
-    elif s.startswith("$metamask$"):
-        notes.append("MetaMask Wallet ($metamask$ -> Hashcat -m 26600)")
-    elif s.startswith("$mozilla$"):
-        notes.append("Mozilla key3/key4.db ($mozilla$ -> Hashcat -m 26000 / -m 26100)")
-    elif s.startswith("$pfx$"):
-        notes.append("PKCS#12 / PFX Certificate ($pfx$ -> Hashcat -m 24410 / -m 24420)")
-    elif s.startswith("$dmg$"):
-        notes.append("Apple Disk Image ($dmg$ -> Hashcat -m 14700 / -m 14800)")
-    elif s.startswith(("$1password$", "$cloudkeychain$")):
-        notes.append("1Password Vault ($1password$ -> Hashcat -m 6600 / -m 8200)")
-    elif s.startswith("$lastpass$"):
-        notes.append("LastPass Vault ($lastpass$ -> Hashcat -m 6800)")
     elif s.startswith("$office$"):
         off_mode = "-m 9400" if "*2007*" in s else ("-m 9500" if "*2010*" in s else "-m 9600")
         notes.append(f"MS Office encrypted document ($office$ -> Hashcat {off_mode})")

@@ -76,7 +76,7 @@ Passively scan HTTP traffic (responses, auth/cookie headers, and POST bodies) in
 
 ### Setup
 
-1. Print the path to the bundled Burp extension (included with `pip install hashhound-ai`, or download from [GitHub](https://github.com/v3rm1ll1on/hashhound/blob/main/integrations/burp/hashhound_burp.py)):
+1. Print the path to the bundled Burp extension (included with `pip install hashhound-ai`, or download from [GitHub](https://github.com/v3rm1ll1on/hashhound/blob/main/src/hashhound/hashhound_burp.py)):
    ```bash
    hashhound --burp-path
    ```
