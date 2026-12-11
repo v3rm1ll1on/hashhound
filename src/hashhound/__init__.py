@@ -3,7 +3,7 @@
 from functools import lru_cache
 from hashhound.engine import analyze_batch, load_onnx_session
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 __all__ = ["__version__", "identify", "identify_batch"]
 
 

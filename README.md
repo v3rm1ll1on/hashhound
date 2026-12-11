@@ -49,7 +49,7 @@ Use `--fail-on-find` (exit code `1` on any finding) with `.pre-commit-config.yam
 ```yaml
 repos:
   - repo: https://github.com/v3rm1ll1on/hashhound
-    rev: v1.4.0
+    rev: v1.5.0
     hooks:
       - id: hashhound
 ```
@@ -76,13 +76,12 @@ Passively scan HTTP traffic (responses, auth/cookie headers, and POST bodies) in
 
 ### Setup
 
-1. Start the local scan daemon (`127.0.0.1:8765`) — it prints the exact path to the bundled Burp extension on startup:
+1. Print the path to the bundled Burp extension (included with `pip install hashhound-ai`, or download from [GitHub](https://github.com/v3rm1ll1on/hashhound/blob/main/integrations/burp/hashhound_burp.py)):
    ```bash
-   hashhound --serve
+   hashhound --burp-path
    ```
-   *(Or print the path directly with `hashhound --burp-path`, or download from [GitHub](https://github.com/v3rm1ll1on/hashhound/blob/main/integrations/burp/hashhound_burp.py).)*
 2. In Burp Suite: **Extensions → Installed → Add** → Type `Python` → paste the `hashhound_burp.py` path.
-3. Open the **`HashHound`** tab — if the server isn't running, an offline banner reminds you automatically.
+3. Done — the extension automatically spawns a persistent local pipe worker from the same Python environment (no daemon to run, no open ports, exits automatically when Burp closes).
 
 ### Burp Highlights
 
@@ -118,7 +117,7 @@ Run `hashhound --help` for the full grouped reference:
 - **Input:** `targets...`, `-f/--file`, `-e/--extract`
 - **Filtering & CI:** `--only-hashes`, `--only <cats>`, `--min-conf <float>`, `--ignore <file>`, `--fail-on-find`
 - **Output:** `--hashcat`, `--john`, `--cmd`, `--split-dir <dir>`, `--json`, `--jsonl`, `--summary`
-- **Burp / Server:** `--serve`, `--host`, `--port`, `--burp-path`
+- **Burp Suite:** `--burp-path`, `--worker` (used automatically by the Burp extension)
 
 ## Disclaimer
 

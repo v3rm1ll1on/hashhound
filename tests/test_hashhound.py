@@ -259,8 +259,48 @@ def test_ignore_rules_inline_and_fail_on_find(tmp_path: Path):
     assert p_ok.stdout.strip() == ""
 
 
+def test_pipe_worker_protocol_and_clean_eof():
+    import json
+
+    proc = subprocess.Popen(
+        [sys.executable, "-u", "-m", "hashhound.cli", "--worker"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    try:
+        proc.stdin.write(json.dumps({"cmd": "ping"}) + "\n")
+        proc.stdin.flush()
+        pong = json.loads(proc.stdout.readline())
+        assert pong["status"] == "ok"
+        assert pong["version"] == __version__
+
+        blob = (
+            'const noise = "Object.getOwnPropertyNames";\n'
+            'const key = "AKIAIOSFODNN7EXAMPLE";\n'
+            'const h = "$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW";\n'
+        )
+        proc.stdin.write(json.dumps({"text": blob, "min_conf": 0.85, "only_hashes": True, "extract": True}) + "\n")
+        proc.stdin.flush()
+        res = json.loads(proc.stdout.readline())
+        types = {f["type"] for f in res["findings"]}
+        assert "API Key / Secret Token" in types
+        assert "bcrypt ($2a/$2b/$2y$)" in types
+        assert len(res["findings"]) == 2
+
+        # Close stdin -> worker must exit cleanly with code 0 (no zombie)
+        proc.stdin.close()
+        assert proc.wait(timeout=5) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
 def test_version_and_batch():
-    assert __version__ == "1.4.0"
+    assert __version__ == "1.5.0"
     res = identify_batch(["d41d8cd98f00b204e9800998ecf8427e", "AKIAIOSFODNN7EXAMPLE"])
     assert len(res) == 2
 

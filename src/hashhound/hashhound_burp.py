@@ -1,33 +1,26 @@
 # -*- coding: utf-8 -*-
 """
 HashHound Burp Suite Extension (Jython / Python 2.7 compatible).
-Passively scans HTTP responses & auth/cookie headers via local `hashhound --serve`
-and displays live hash, KDF, JWT, and secret findings in a dedicated Burp tab.
-
-Features:
-  - Live Findings table with sorting, deduplication, In-Scope filter, UUID toggle
-  - Right-click context menu: Copy Finding, Copy Hashcat Command, Copy John Command, Send to Repeater
-  - Double-click row to copy Hashcat command (or secret) to clipboard
-  - Bottom Details split-pane showing Hashcat/John commands and [*] NOTE forensics hints
-  - One-click Export JSONL button
+Automatically spawns a persistent local `hashhound --worker` over stdin/stdout pipes
+(zero open TCP ports, zero manual terminal daemon, zero zombies on Burp exit).
 
 Works in both Burp Suite Community Edition and Burp Suite Professional.
 """
 
 import json
+import os
 import time
 
 from burp import IBurpExtender, IExtensionStateListener, IHttpListener, ITab
 from java.awt import BorderLayout, Color, Dimension, FlowLayout, Font, Toolkit
 from java.awt.datatransfer import StringSelection
 from java.awt.event import MouseAdapter
-from java.io import BufferedReader, InputStreamReader
-from java.lang import Throwable
-from java.net import URL
+from java.io import BufferedReader, BufferedWriter, InputStreamReader, OutputStreamWriter
+from java.lang import ProcessBuilder, Throwable
 from java.util.concurrent import Executors
+from java.util.concurrent.locks import ReentrantLock
 from javax.swing import (
     BorderFactory,
-    BoxLayout,
     JButton,
     JCheckBox,
     JComboBox,
@@ -40,7 +33,6 @@ from javax.swing import (
     JSplitPane,
     JTable,
     JTextArea,
-    JTextField,
     ListSelectionModel,
     RowFilter,
     SwingConstants,
@@ -86,6 +78,32 @@ SKIP_HEADER_PREFIXES = (
     "origin:",
     "dnt:",
 )
+
+
+def _discover_worker_cmd(ext_file):
+    """Find the Python/hashhound binary belonging to this installation's venv or system PATH."""
+    here = os.path.dirname(os.path.abspath(ext_file)) if ext_file else os.getcwd()
+    # Walk up 1..5 parent directories looking for venv Scripts/python.exe or bin/python
+    cur = here
+    candidates = []
+    for _ in range(5):
+        candidates.append(os.path.join(cur, "Scripts", "python.exe"))
+        candidates.append(os.path.join(cur, ".venv", "Scripts", "python.exe"))
+        candidates.append(os.path.join(cur, "python.exe"))
+        candidates.append(os.path.join(cur, "bin", "python3"))
+        candidates.append(os.path.join(cur, "bin", "python"))
+        candidates.append(os.path.join(cur, ".venv", "bin", "python"))
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+
+    for py_path in candidates:
+        if os.path.isfile(py_path):
+            return [py_path, "-u", "-m", "hashhound.cli", "--worker"]
+
+    # Fallback to hashhound on system PATH
+    return ["hashhound", "--worker"]
 
 
 class _ReadOnlyTableModel(DefaultTableModel):
@@ -151,6 +169,12 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
         callbacks.setExtensionName("HashHound")
 
         self._executor = Executors.newFixedThreadPool(4)
+        self._worker_lock = ReentrantLock()
+        self._proc = None
+        self._proc_in = None
+        self._proc_out = None
+        self._worker_cmd = _discover_worker_cmd(callbacks.getExtensionFilename())
+
         self._seen = set()
         self._ignored_values = set()
         self._records = []
@@ -159,28 +183,91 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
 
         self._build_ui()
         callbacks.customizeUiComponent(self._root)
-        # Apply banner colors AFTER customizeUiComponent so Burp's dark theme doesn't reset them
         self._banner_panel.setBackground(Color(153, 27, 27))
         self._offline_banner.setForeground(Color(254, 242, 242))
         callbacks.addSuiteTab(self)
         callbacks.registerHttpListener(self)
         callbacks.registerExtensionStateListener(self)
-        self._on_test_conn(None)
 
-        print("[HashHound] Extension loaded! Start local daemon with: hashhound --serve")
+        # Start persistent worker in background so Burp UI loads instantly
+        self._executor.submit(self._init_worker_bg)
+        print("[HashHound] Extension loaded (pipe worker: %s)" % " ".join(self._worker_cmd))
 
     def extensionUnloaded(self):
+        self._stop_worker()
         self._executor.shutdownNow()
-        print("[HashHound] Extension unloaded, worker pool stopped.")
+        print("[HashHound] Extension unloaded, worker stopped.")
+
+    def _stop_worker(self):
+        self._worker_lock.lock()
+        try:
+            if self._proc_in is not None:
+                try:
+                    self._proc_in.close()
+                except (Exception, Throwable):
+                    pass
+                self._proc_in = None
+            if self._proc_out is not None:
+                try:
+                    self._proc_out.close()
+                except (Exception, Throwable):
+                    pass
+                self._proc_out = None
+            if self._proc is not None:
+                try:
+                    self._proc.destroy()
+                except (Exception, Throwable):
+                    pass
+                self._proc = None
+        finally:
+            self._worker_lock.unlock()
+
+    def _start_worker_locked(self):
+        pb = ProcessBuilder(self._worker_cmd)
+        env = pb.environment()
+        env.put("PYTHONUTF8", "1")
+        env.put("PYTHONIOENCODING", "utf-8")
+        proc = pb.start()
+        self._proc = proc
+        self._proc_in = BufferedWriter(OutputStreamWriter(proc.getOutputStream(), "UTF-8"))
+        self._proc_out = BufferedReader(InputStreamReader(proc.getInputStream(), "UTF-8"))
+
+    def _worker_call(self, payload_dict):
+        line_out = json.dumps(payload_dict)
+        self._worker_lock.lock()
+        try:
+            if self._proc is None or not self._proc.isAlive():
+                self._start_worker_locked()
+            self._proc_in.write(line_out)
+            self._proc_in.newLine()
+            self._proc_in.flush()
+            resp_line = self._proc_out.readLine()
+            if resp_line is None:
+                # Worker exited unexpectedly; retry once
+                self._start_worker_locked()
+                self._proc_in.write(line_out)
+                self._proc_in.newLine()
+                self._proc_in.flush()
+                resp_line = self._proc_out.readLine()
+            if resp_line is None:
+                raise RuntimeError("Worker returned EOF")
+            return json.loads(resp_line)
+        finally:
+            self._worker_lock.unlock()
+
+    def _init_worker_bg(self):
+        try:
+            data = self._worker_call({"cmd": "ping"})
+            ver = data.get("version", "?")
+            self._set_worker_state(False, "Ready: hashhound v%s (pipe)" % ver)
+        except (Exception, Throwable) as exc:
+            self._set_worker_state(True, "Worker failed to start", str(exc))
 
     def _build_ui(self):
         self._root = JPanel(BorderLayout())
 
-        # Top toolbar
+        # Top toolbar (clean — no Server URL needed!)
         top = JPanel(FlowLayout(FlowLayout.LEFT))
-        top.add(JLabel("Server URL:"))
-        self._url_field = JTextField("http://127.0.0.1:8765", 20)
-        top.add(self._url_field)
 
         self._scope_cb = JCheckBox("Only In-Scope", False)
         top.add(self._scope_cb)
@@ -193,8 +280,8 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
         self._show_combo.addActionListener(self._on_filter_toggle)
         top.add(self._show_combo)
 
-        test_btn = JButton("Test Connection", actionPerformed=self._on_test_conn)
-        top.add(test_btn)
+        restart_btn = JButton("Restart Worker", actionPerformed=self._on_restart_worker)
+        top.add(restart_btn)
 
         export_btn = JButton("Export JSONL", actionPerformed=self._on_export_jsonl)
         top.add(export_btn)
@@ -202,12 +289,12 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
         clear_btn = JButton("Clear", actionPerformed=self._on_clear)
         top.add(clear_btn)
 
-        self._status_lbl = JLabel("Checking server...")
+        self._status_lbl = JLabel("Starting worker...")
         top.add(self._status_lbl)
 
-        # Auto-hiding full-width offline warning banner directly below toolbar
+        # Auto-hiding full-width error banner (only shown if worker fails to start)
         self._offline_banner = JLabel(
-            "  [!] HashHound server offline -- start it in your terminal with:  hashhound --serve",
+            "  [!] HashHound worker failed to start -- check that hashhound-ai is installed in Python",
             SwingConstants.LEFT,
         )
         self._offline_banner.setFont(Font("SansSerif", Font.BOLD, 12))
@@ -255,8 +342,8 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
 
         # Bottom details area
         self._detail = JTextArea(
-            "Select a finding above to view Hashcat/John commands and [*] NOTE forensics hints.\n"
-            "Right-click any row for actions (Copy Hashcat/John, Send to Repeater) or double-click to copy."
+            "Select a finding above to view paste-and-run Hashcat/John commands and [*] NOTE forensics hints.\n"
+            "Right-click any row for actions (Copy, Send to Repeater, Ignore) or double-click to copy."
         )
         self._detail.setEditable(False)
         self._detail.setFont(Font("Monospaced", Font.PLAIN, 12))
@@ -274,6 +361,24 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
 
     def getUiComponent(self):
         return self._root
+
+    def _set_worker_state(self, offline, status_msg, detail_err=None):
+        self._offline = offline
+        def _apply():
+            if detail_err:
+                self._offline_banner.setText("  [!] HashHound worker error: %s" % detail_err[:120])
+            self._banner_panel.setVisible(offline)
+            self._status_lbl.setText(status_msg)
+            self._root.revalidate()
+            self._root.repaint()
+        SwingUtilities.invokeLater(_apply)
+
+    def _on_restart_worker(self, _event):
+        self._status_lbl.setText("Restarting worker...")
+        def _restart():
+            self._stop_worker()
+            self._init_worker_bg()
+        self._executor.submit(_restart)
 
     def _get_selected_record(self):
         view_row = self._table.getSelectedRow()
@@ -312,8 +417,7 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
     def _on_copy_finding(self, _event):
         rec = self._get_selected_record()
         if rec is not None:
-            val = rec.get("normalized", "")
-            self._copy_to_clipboard(val, "Copied finding to clipboard")
+            self._copy_to_clipboard(rec.get("normalized", ""), "Copied finding to clipboard")
 
     def _on_copy_hashcat(self, _event):
         rec = self._get_selected_record()
@@ -321,8 +425,6 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
             cmd = self._hashcat_cmd(rec)
             if cmd:
                 self._copy_to_clipboard(cmd, "Copied Hashcat command to clipboard")
-            else:
-                self._status_lbl.setText("No Hashcat mode for this finding")
 
     def _on_copy_john(self, _event):
         rec = self._get_selected_record()
@@ -330,8 +432,6 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
             cmd = self._john_cmd(rec)
             if cmd:
                 self._copy_to_clipboard(cmd, "Copied John command to clipboard")
-            else:
-                self._status_lbl.setText("No John format for this finding")
 
     def _on_send_repeater(self, _event):
         rec = self._get_selected_record()
@@ -339,13 +439,7 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
             return
         svc = rec["_service"]
         use_https = svc.getProtocol().lower() == "https"
-        self._callbacks.sendToRepeater(
-            svc.getHost(),
-            svc.getPort(),
-            use_https,
-            rec["_req_bytes"],
-            "HashHound",
-        )
+        self._callbacks.sendToRepeater(svc.getHost(), svc.getPort(), use_https, rec["_req_bytes"], "HashHound")
         self._status_lbl.setText("Sent request to Repeater (%s)" % svc.getHost())
 
     def _on_export_jsonl(self, _event):
@@ -389,26 +483,6 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
         self._model.setRowCount(0)
         self._detail.setText("")
         self._status_lbl.setText("Cleared (0 findings)")
-
-    def _set_server_state(self, offline, status_msg):
-        self._offline = offline
-        def _apply():
-            self._banner_panel.setVisible(offline)
-            self._status_lbl.setText(status_msg)
-            self._root.revalidate()
-            self._root.repaint()
-        SwingUtilities.invokeLater(_apply)
-
-    def _on_test_conn(self, _event):
-        base = self._url_field.getText().strip().rstrip("/")
-        def _check():
-            try:
-                resp = self._http_get(base + "/health")
-                data = json.loads(resp)
-                self._set_server_state(False, "Connected: hashhound v%s" % data.get("version", "?"))
-            except (Exception, Throwable):
-                self._set_server_state(True, "Server offline")
-        self._executor.submit(_check)
 
     def _configure_popup_for_selection(self):
         rec = self._get_selected_record()
@@ -497,17 +571,19 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
         scan_blob = "\n".join(kept_headers) + "\n" + req_body + "\n" + resp_body
 
         url_str = str(url_obj)
-        base_url = self._url_field.getText().strip().rstrip("/")
         stored_req = req_bytes[:65536] if (req_bytes and len(req_bytes) > 65536) else req_bytes
         http_service = messageInfo.getHttpService()
 
         def _scan_task():
             try:
-                payload = json.dumps({"text": scan_blob, "min_conf": 0.85, "only_hashes": True, "extract": True})
-                raw_out = self._http_post(base_url + "/scan", payload)
-                data = json.loads(raw_out)
+                data = self._worker_call({
+                    "text": scan_blob,
+                    "min_conf": 0.85,
+                    "only_hashes": True,
+                    "extract": True,
+                })
                 if self._offline:
-                    self._set_server_state(
+                    self._set_worker_state(
                         False,
                         "Live (%d visible / %d total)" % (self._table.getRowCount(), len(self._records)),
                     )
@@ -526,11 +602,11 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
                     f["_service"] = http_service
                     self._append_finding(f)
             except (Exception, Throwable) as exc:
-                self._set_server_state(True, "Server offline")
+                self._set_worker_state(True, "Worker error", str(exc))
                 now = time.time()
                 if now - self._last_err_log >= 15.0:
                     self._last_err_log = now
-                    print("[HashHound] Server unreachable (%s) -- run: hashhound --serve" % str(exc))
+                    print("[HashHound] Worker error: %s" % str(exc))
 
         self._executor.submit(_scan_task)
 
@@ -556,33 +632,3 @@ class BurpExtender(IBurpExtender, IExtensionStateListener, IHttpListener, ITab):
             ])
             self._status_lbl.setText("Live (%d visible / %d total)" % (self._table.getRowCount(), idx))
         SwingUtilities.invokeLater(_update)
-
-    def _http_get(self, url_str):
-        conn = URL(url_str).openConnection()
-        conn.setRequestMethod("GET")
-        conn.setConnectTimeout(2000)
-        conn.setReadTimeout(3000)
-        return self._read_stream(conn.getInputStream())
-
-    def _http_post(self, url_str, body_str):
-        conn = URL(url_str).openConnection()
-        conn.setRequestMethod("POST")
-        conn.setDoOutput(True)
-        conn.setConnectTimeout(2000)
-        conn.setReadTimeout(5000)
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        out = conn.getOutputStream()
-        out.write(body_str.encode("utf-8"))
-        out.flush()
-        out.close()
-        return self._read_stream(conn.getInputStream())
-
-    def _read_stream(self, stream):
-        reader = BufferedReader(InputStreamReader(stream, "UTF-8"))
-        lines = []
-        line = reader.readLine()
-        while line is not None:
-            lines.append(line)
-            line = reader.readLine()
-        reader.close()
-        return "\n".join(lines)

@@ -233,11 +233,9 @@ def main() -> None:
     g_out.add_argument("--jsonl", action="store_true", help="Output one compact JSON object per line")
     g_out.add_argument("--summary", "--stats", dest="summary", action="store_true", help="Print batch summary statistics")
 
-    g_srv = parser.add_argument_group("Burp Suite / Server")
-    g_srv.add_argument("--serve", action="store_true", help="Run local HTTP scan server (127.0.0.1:8765)")
-    g_srv.add_argument("--host", default="127.0.0.1", help="Bind host for --serve (default: 127.0.0.1)")
-    g_srv.add_argument("--port", type=int, default=8765, help="Bind port for --serve (default: 8765)")
+    g_srv = parser.add_argument_group("Burp Suite")
     g_srv.add_argument("--burp-path", action="store_true", help="Print path to the bundled Burp Suite extension")
+    g_srv.add_argument("--worker", action="store_true", help="Run persistent stdin/stdout JSONL worker (used automatically by Burp)")
 
     args = parser.parse_args()
 
@@ -245,9 +243,9 @@ def main() -> None:
         print(os.path.join(os.path.dirname(os.path.abspath(__file__)), "hashhound_burp.py"))
         return
 
-    if args.serve:
-        from hashhound.server import run_server
-        run_server(host=args.host, port=args.port)
+    if args.worker:
+        from hashhound.worker import run_worker
+        run_worker()
         return
 
     if not args.file and not args.targets and sys.stdin.isatty():
